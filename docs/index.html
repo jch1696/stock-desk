@@ -54,6 +54,7 @@
   </div>
   <div class="tabs">
     <button class="on" data-tab="port" onclick="showTab('port')">보유</button>
+    <button data-tab="trades" onclick="showTab('trades')">거래</button>
     <button data-tab="watch" onclick="showTab('watch')">관심</button>
     <button data-tab="all" onclick="showTab('all')">비교표</button>
     <button data-tab="news" onclick="showTab('news')">소식</button>
@@ -64,15 +65,33 @@
   <div class="pane" data-pane="port">
     <div class="card">
       <div class="srow">
-        <b>종목 추가</b> <input id="p_owner" placeholder="사람 (예: 나, 유라)" style="width:100px" list="owners"><input id="p_sym" placeholder="티커 (예: NVDA)" style="width:110px;text-transform:uppercase">
+        <b>기초 잔고 추가</b> <input id="p_owner" placeholder="사람 (예: 나, 유라)" style="width:100px" list="owners"><input id="p_sym" placeholder="티커 (예: NVDA)" style="width:110px;text-transform:uppercase">
         <input id="p_acct" placeholder="계좌/증권사" style="width:120px"><input id="p_qty" placeholder="수량" style="width:80px"><input id="p_avg" placeholder="평단($)" style="width:90px">
-        <button class="primary" onclick="addPos()">추가</button>
+        <button class="primary" onclick="addPos()">추가</button> <span class="mute">이미 갖고 있던 종목을 처음 넣을 때만. 새로 사고판 것은 <a href="#" onclick="showTab('trades');return false">거래</a> 탭에 기록</span>
         <button class="ghost" onclick="togglePaste()">엑셀 붙여넣기 ▾</button>
       </div>
       <div id="paste_box" class="hidden"><textarea id="paste" placeholder="티커 [탭] 수량 [탭] 평단 [탭] 계좌  — 한 줄에 하나 (계좌 생략 가능). 사람은 위 사람 칸 값으로 들어갑니다"></textarea><datalist id="owners"></datalist><div class="srow"><button onclick="pastePos()">가져오기</button></div></div>
     </div>
     <div id="port_sum" class="kpi" style="margin:10px 0"></div>
     <div class="card wrap"><table id="port_tbl"></table></div>
+  </div>
+
+  <div class="pane hidden" data-pane="trades">
+    <div class="card">
+      <div class="srow">
+        <b>거래 기록</b> <input id="t_owner" placeholder="사람" style="width:90px" list="owners"><input id="t_sym" placeholder="티커" style="width:90px;text-transform:uppercase" onchange="tradeSymChanged()">
+        <input id="t_acct" placeholder="계좌/증권사" style="width:120px" list="t_accts"><datalist id="t_accts"></datalist>
+        <input id="t_date" type="date" style="width:140px"><input id="t_qty" placeholder="수량" style="width:80px"><input id="t_price" placeholder="단가($)" style="width:90px"><input id="t_fee" placeholder="수수료($)" style="width:90px">
+      </div>
+      <div class="srow">
+        <input id="t_note" placeholder="메모 — 왜 샀는지/팔았는지 (나중에 복기할 때 봅니다)" style="flex:1;min-width:260px">
+        <button class="primary" onclick="addTrade('buy')">매수 기록</button><button class="danger" onclick="addTrade('sell')">매도 기록</button>
+      </div>
+      <div class="mute" id="t_hint">기록하면 보유 탭의 수량·평단이 자동으로 바뀝니다. 평단은 이동평균(증권사 앱과 같은 방식), 수수료는 평단에 넣지 않고 손익에서 뺍니다.</div>
+    </div>
+    <div id="trade_sum" class="kpi" style="margin:10px 0"></div>
+    <div class="srow"><input id="t_filter" placeholder="티커로 걸러 보기" style="width:150px;text-transform:uppercase" oninput="drawTrades()"></div>
+    <div class="card wrap"><table id="trade_tbl"></table></div>
   </div>
 
   <div class="pane hidden" data-pane="watch">
@@ -135,9 +154,10 @@ async function sbUpsert(table, rows, conflict){ const r=await fetch(`${URL_}/res
 async function sbDelete(path){ const r=await fetch(`${URL_}/rest/v1/${path}`,{method:'DELETE',headers:H({Prefer:'return=minimal'})}); return r.ok; }
 
 async function refresh(){
-  const [pos, watch, fund, ins, px, fil] = await Promise.all([
+  const [pos, watch, fund, ins, px, fil, trd] = await Promise.all([
     sbGet('desk_positions?select=*&order=symbol'), sbGet('desk_watch?select=*&order=symbol'),
-    sbGet('desk_fundamentals?select=*'), sbGet('desk_insider?select=*'), sbGet('desk_prices?select=symbol,asof,closes'), sbGet('desk_filings?select=*')]);
+    sbGet('desk_fundamentals?select=*'), sbGet('desk_insider?select=*'), sbGet('desk_prices?select=symbol,asof,closes'), sbGet('desk_filings?select=*'), sbGet('desk_trades?select=*&order=trade_date.asc,created_at.asc')]);
+  _trades = trd||[];
   _fil={}; (fil||[]).forEach(r=>_fil[r.symbol]=r);
   _pos=pos||[]; _watch=watch||[]; _fund={}; _ins={}; _px={};
   (fund||[]).forEach(r=>_fund[r.symbol]=r); (ins||[]).forEach(r=>_ins[r.symbol]=r); (px||[]).forEach(r=>_px[r.symbol]=r);
@@ -154,9 +174,9 @@ function drawChips(){
   const os=owners(); const box=$('owner_chips'); if(!box) return;
   box.innerHTML = os.length>1 ? [''].concat(os).map(o=>`<button class="${(_owner===o)?'primary':'ghost'}" onclick="setOwner('${esc(o).replace(/'/g,'')}')">${o?('👤 '+esc(o)):'전체'}</button>`).join('') : '';
   const dl=$('owners'); if(dl) dl.innerHTML=os.map(o=>`<option value="${esc(o)}">`).join('');
-  ['p_owner','w_owner'].forEach(id=>{ const e=$(id); if(e && !e.value) e.value=curOwner(); });
+  ['p_owner','w_owner','t_owner'].forEach(id=>{ const e=$(id); if(e && !e.value) e.value=curOwner(); });
 }
-function drawAll(){ drawChips(); drawPort(); drawWatch(); drawCompare(); drawNews(); if(_tab==='detail') drawDetail(); }
+function drawAll(){ drawChips(); drawPort(); drawTrades(); drawWatch(); drawCompare(); drawNews(); if(_tab==='detail') drawDetail(); }
 
 // ── 지표 공통 ──
 function metrics(sym){
@@ -198,46 +218,130 @@ function drawPort(){
     <div class="k"><b class="${day>=0?'up':'dn'}">${money(day)}</b><span>오늘 변동</span></div><div class="k"><b>${rows.length}</b><span>종목</span></div>`;
   const sorted = sortRows(rows,'port'); _portRows = sorted;
   $('port_tbl').innerHTML = `<tr>${th('port','sym','종목',1)}${_owner?'':th('port','owner','사람',1)}${th('port','acct','계좌',1)}${th('port','price','현재가')}${th('port','chg','일간')}${th('port','qty','수량')}${th('port','avg','평단')}${th('port','val','평가액')}${th('port','pnlp','손익')}${th('port','per','PER')}${th('port','pbr','PBR')}${th('port','peg','PEG')}${th('port','roe','ROE')}${th('port','sh1','주식수 1y')}${th('port','bby','자사주 매입(1년, 시총 대비)')}<th>내부자 6m</th><th></th></tr>` +
-    (sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)} <span class="mute">${esc(r.name).slice(0,22)}</span></td>${_owner?'':`<td class="l">${esc(r.owner)}</td>`}<td class="l">${esc(r.acct)}</td><td>${fmt(r.price)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td><td class="edit" title="눌러서 수량 수정 (매도·추가매수 반영)" onclick="event.stopPropagation();editPos(${sorted.indexOf(r)},'qty')">${fmt(r.qty,0)} ✎</td><td class="edit" title="눌러서 평단 수정" onclick="event.stopPropagation();editPos(${sorted.indexOf(r)},'avg_cost')">${fmt(r.avg)} ✎</td><td>${money(r.val)}</td><td class="${r.pnl>=0?'up':'dn'}">${money(r.pnl)}<br><span class="mute">${pct(r.pnlp)}</span></td>
+    (sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)} <span class="mute">${esc(r.name).slice(0,22)}</span></td>${_owner?'':`<td class="l">${esc(r.owner)}</td>`}<td class="l">${esc(r.acct)}</td><td>${fmt(r.price)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td><td>${fmt(r.qty, r.qty%1?4:0)}</td><td>${fmt(r.avg)}</td><td>${money(r.val)}</td><td class="${r.pnl>=0?'up':'dn'}">${money(r.pnl)}<br><span class="mute">${pct(r.pnlp)}</span></td>
       <td class="${cls(r.per,v=>v>0&&v<15,v=>v<0||v>40)}">${fmt(r.per,1)}</td><td class="${cls(r.pbr,v=>v>0&&v<2,v=>v>10)}">${fmt(r.pbr,2)}</td><td class="${cls(r.peg,v=>v>0&&v<1,v=>v<0||v>3)}">${fmt(r.peg,2)}</td><td class="${cls(r.roe,v=>v>0.15,v=>v<0)}">${pct(r.roe)}</td><td class="${cls(r.sh1,v=>v<-0.005,v=>v>0.02)}">${pct(r.sh1)}</td><td class="${cls(r.bby,v=>v>0.02,null)}">${pct(r.bby)}</td>
-      <td>${r.ib6?`<span class="up">매수 ${r.ib6}</span>`:''}${r.is6?` <span class="dn">매도 ${r.is6}</span>`:''}</td><td><button class="ghost" onclick="event.stopPropagation();delPos('${r.sym}','${esc(r.acct).replace(/'/g,'')}','${esc(r.owner).replace(/'/g,'')}')">✕</button></td></tr>`).join('') || '<tr><td colspan="16" class="mute l">보유 종목을 추가하세요</td></tr>');
+      <td>${r.ib6?`<span class="up">매수 ${r.ib6}</span>`:''}${r.is6?` <span class="dn">매도 ${r.is6}</span>`:''}</td><td style="white-space:nowrap"><button class="ghost" title="추가 매수 기록" onclick="event.stopPropagation();startTrade(${sorted.indexOf(r)},'buy')">매수</button><button class="ghost" title="매도 기록" onclick="event.stopPropagation();startTrade(${sorted.indexOf(r)},'sell')">매도</button><button class="ghost" title="보유와 거래 기록 지우기" onclick="event.stopPropagation();delPos('${r.sym}','${esc(r.acct).replace(/'/g,'')}','${esc(r.owner).replace(/'/g,'')}')">✕</button></td></tr>`).join('') || '<tr><td colspan="16" class="mute l">보유 종목을 추가하세요</td></tr>');
 }
-let _portRows = [];
-// 보유 수량·평단 고치기 — 수량 0 이면 보유에서 지우고(전량 매도) 관심 목록으로 옮길지 묻는다
-async function editPos(i, field){
-  const r=_portRows[i]; if(!r) return;
-  const label = field==='qty' ? '수량' : '평단($)';
-  const v = prompt(`${r.owner} · ${r.sym} (${r.acct||'계좌 없음'}) — 새 ${label}을 입력하세요${field==='qty'?' (전량 매도는 0)':''}`, String(field==='qty'?r.qty:r.avg));
-  if(v==null) return;
-  const num=Number(String(v).replace(/,/g,''));
-  if(!(num>=0) || (field==='avg_cost' && !(num>0))){ alert(`${label} 값이 올바르지 않습니다`); return; }
-  const where=`desk_positions?symbol=eq.${encodeURIComponent(r.sym)}&account=eq.${encodeURIComponent(r.acct||'')}&owner=eq.${encodeURIComponent(r.owner)}`;
-  if(field==='qty' && num===0){
-    if(!confirm(`${r.owner} · ${r.sym} 전량 매도로 보유에서 지울까요?`)) return;
-    await sbDelete(where);
-    const still=_pos.some(p=>p.symbol===r.sym && (p.owner||'나')===r.owner && (p.account||'')!==(r.acct||''));
-    const watched=_watch.some(w=>w.symbol===r.sym && (w.owner||'나')===r.owner);
-    if(!still && !watched && confirm(`${r.sym} 을(를) 관심 목록에 남겨 둘까요?`))
-      await sbUpsert('desk_watch',[{owner:r.owner, symbol:r.sym, tags:'매도함', updated_at:new Date().toISOString()}],'user_id,owner,symbol');
-    refresh(); return;
+let _portRows = [], _trades = [];
+// ── 거래 기록(원장) ── 보유 수량·평단은 거래에서 계산한다. desk_positions 는 그 결과를 담아 두는 표(수집기가 종목 목록으로 씀)
+const tkey = t => (t.owner||'나')+'|'+t.symbol+'|'+(t.account||'');
+const today = () => { const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+// 날짜순으로 훑으며 이동평균 평단·잔량·실현손익 계산. 매도 실현손익 = (매도가 − 평단) × 수량 − 수수료
+function ledger(trades){
+  const st={}, rows=[];
+  (trades||_trades).slice().sort((a,b)=> a.trade_date<b.trade_date?-1 : a.trade_date>b.trade_date?1 : (a.created_at<b.created_at?-1:1)).forEach(t=>{
+    const k=tkey(t), s=st[k]||(st[k]={qty:0, avg:0, owner:t.owner||'나', symbol:t.symbol, account:t.account||''});
+    const q=Number(t.qty)||0, p=Number(t.price)||0, fee=Number(t.fee)||0, r={t, realized:null, over:false, avgBefore:s.avg};
+    if(t.side==='sell'){ const sq=Math.min(q, s.qty); r.over = q > s.qty+1e-9; r.realized=(p-s.avg)*sq-fee; r.cost=s.avg*sq; s.qty-=sq; if(s.qty<1e-9) s.qty=0; }
+    else { s.avg = (s.qty+q)>0 ? (s.avg*s.qty+p*q)/(s.qty+q) : 0; s.qty+=q; }
+    r.qtyAfter=s.qty; r.avgAfter=s.avg; rows.push(r);
+  });
+  return {st, rows};
+}
+async function sbInsert(table, rows){ const r=await fetch(`${URL_}/rest/v1/${table}`,{method:'POST',headers:H({Prefer:'return=minimal'}),body:JSON.stringify(rows)}); if(!r.ok) alert(`저장 실패 ${r.status}: ${await r.text()}`); return r.ok; }
+async function sbPatch(path, body){ const r=await fetch(`${URL_}/rest/v1/${path}`,{method:'PATCH',headers:H({Prefer:'return=minimal'}),body:JSON.stringify(body)}); if(!r.ok) alert(`수정 실패 ${r.status}: ${await r.text()}`); return r.ok; }
+const posWhere = (owner, sym, acct) => `symbol=eq.${encodeURIComponent(sym)}&account=eq.${encodeURIComponent(acct||'')}&owner=eq.${encodeURIComponent(owner)}`;
+// 거래가 바뀐 뒤: 그 (사람·종목·계좌)의 보유를 거래로 다시 계산해 desk_positions 에 반영
+async function syncPos(keys){
+  _trades = await sbGet('desk_trades?select=*&order=trade_date.asc,created_at.asc');
+  const st = ledger().st;
+  for(const k of [...new Set(keys)]){
+    const [owner, sym, acct] = k.split('|'), s=st[k];
+    if(s && s.qty>0) await sbUpsert('desk_positions',[{owner, symbol:sym, account:acct, qty:Math.round(s.qty*1e6)/1e6, avg_cost:Math.round(s.avg*1e4)/1e4, updated_at:new Date().toISOString()}],'user_id,owner,symbol,account');
+    else {
+      const had=_pos.some(p=>tkey(p)===k);
+      await sbDelete('desk_positions?'+posWhere(owner, sym, acct));
+      // 다 판 종목: 다른 계좌에도 없고 관심에도 없으면 관심에 남겨야 시세·소식이 계속 수집된다
+      const still=Object.keys(st).some(x=>x!==k && st[x].qty>0 && st[x].symbol===sym), watched=_watch.some(w=>w.symbol===sym);
+      if(had && !still && !watched && confirm(`${sym} 을(를) 다 팔았습니다. 관심 목록에 남겨 둘까요? (남겨야 시세·소식이 계속 갱신됩니다)`))
+        await sbUpsert('desk_watch',[{owner, symbol:sym, tags:'매도함', updated_at:new Date().toISOString()}],'user_id,owner,symbol');
+    }
   }
-  const res=await fetch(`${URL_}/rest/v1/${where}`,{method:'PATCH',headers:H({Prefer:'return=minimal'}),body:JSON.stringify({[field]:num, updated_at:new Date().toISOString()})});
-  if(!res.ok){ alert(`수정 실패 ${res.status}: ${await res.text()}`); return; }
-  refresh();
+  await refresh();
+}
+function tradeSymChanged(){ const sym=$('t_sym').value.trim().toUpperCase(), m=sym?metrics(sym):null; if(m && m.price && !$('t_price').value) $('t_price').value=m.price; }
+function startTrade(i, side){
+  const r=_portRows[i]; if(!r) return;
+  showTab('trades'); $('t_owner').value=r.owner; $('t_sym').value=r.sym; $('t_acct').value=r.acct||''; $('t_date').value=today(); $('t_qty').value= side==='sell' ? r.qty : ''; $('t_price').value=r.price||''; $('t_fee').value=''; $('t_note').value='';
+  $('t_hint').innerHTML = `<b>${esc(r.owner)} · ${r.sym}</b> ${side==='sell'?'매도':'매수'}할 내용을 채우고 <b>${side==='sell'?'매도 기록':'매수 기록'}</b>을 누르세요. 지금 보유 ${fmt(r.qty,0)}주 · 평단 $${fmt(r.avg)}`;
+  $('t_filter').value=r.sym; drawTrades(); $(side==='sell'?'t_qty':'t_qty').focus();
+}
+async function addTrade(side){
+  const num = id => Number(String($(id).value).replace(/[$,]/g,''));
+  const owner=($('t_owner').value.trim()||'나'), sym=$('t_sym').value.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g,''), acct=$('t_acct').value.trim(), date=$('t_date').value||today(), qty=num('t_qty'), price=num('t_price'), fee=num('t_fee')||0;
+  if(!sym || !(qty>0) || !(price>0)){ alert('티커, 수량, 단가를 넣어 주세요'); return; }
+  const k=owner+'|'+sym+'|'+acct;
+  if(side==='sell'){
+    const held=((ledger(_trades.filter(t=>t.trade_date<=date)).st[k])||{qty:0}).qty;
+    if(qty > held+1e-9){ alert(`${owner} · ${sym} (${acct||'계좌 없음'}) 의 ${date} 기준 보유는 ${fmt(held,0)}주입니다. 그보다 많이 팔 수 없습니다. 사람·계좌 칸이 보유 탭과 같은지 확인하세요`); return; }
+  }
+  if(!await sbInsert('desk_trades',[{owner, symbol:sym, account:acct, trade_date:date, side, qty, price, fee, note:$('t_note').value.trim()}])) return;
+  ['t_qty','t_price','t_fee','t_note'].forEach(id=>$(id).value='');
+  await syncPos([k]);
+}
+async function delTrade(id){
+  const t=_trades.find(x=>x.id===id); if(!t) return;
+  if(!confirm(`${t.trade_date} ${t.owner} · ${t.symbol} ${SIDE_KO[t.side]} ${fmt(t.qty,0)}주 기록을 지울까요? 보유 수량·평단이 다시 계산됩니다`)) return;
+  if(await sbDelete('desk_trades?id=eq.'+id)) await syncPos([tkey(t)]);
+}
+async function editTrade(id, field){
+  const t=_trades.find(x=>x.id===id); if(!t) return;
+  const label={trade_date:'날짜(YYYY-MM-DD)', qty:'수량', price:'단가($)', fee:'수수료($)', note:'메모'}[field];
+  const v=prompt(`${t.symbol} ${SIDE_KO[t.side]} — 새 ${label}`, String(t[field]??'')); if(v==null) return;
+  let val=v.trim();
+  if(field==='trade_date'){ if(!/^\d{4}-\d{2}-\d{2}$/.test(val)){ alert('날짜는 2026-12-15 처럼 넣어 주세요'); return; } }
+  else if(field!=='note'){ val=Number(val.replace(/[$,]/g,'')); if(!(val>=0) || (field!=='fee' && !(val>0))){ alert(`${label} 값이 올바르지 않습니다`); return; } }
+  if(await sbPatch('desk_trades?id=eq.'+id, {[field]:val})) await syncPos([tkey(t)]);
+}
+const SIDE_KO = {open:'기초', buy:'매수', sell:'매도'};
+function drawTrades(){
+  const tbl=$('trade_tbl'); if(!tbl) return;
+  if($('t_date') && !$('t_date').value) $('t_date').value=today();
+  const dl=$('t_accts'); if(dl) dl.innerHTML=[...new Set(_pos.map(p=>p.account||'').filter(Boolean))].map(a=>`<option value="${esc(a)}">`).join('');
+  const f=($('t_filter').value||'').trim().toUpperCase();
+  const all=ledger().rows.filter(r=>byOwner(r.t)), rows=all.filter(r=>!f || r.t.symbol.indexOf(f)>=0).reverse();
+  const yr=String(new Date().getFullYear()), sells=all.filter(r=>r.t.side==='sell');
+  const sum = list => list.reduce((a,r)=>a+(r.realized||0),0), buyFee = list => list.filter(r=>r.t.side==='buy').reduce((a,r)=>a+(Number(r.t.fee)||0),0);
+  const rAll=sum(sells)-buyFee(all), thisY=all.filter(r=>r.t.trade_date.slice(0,4)===yr), rY=sum(thisY.filter(r=>r.t.side==='sell'))-buyFee(thisY);
+  const wins=sells.filter(r=>r.realized>0).length;
+  $('trade_sum').innerHTML = `<div class="k"><b class="${rY>=0?'up':'dn'}">${money(rY)}</b><span>${yr}년 실현손익</span></div><div class="k"><b class="${rAll>=0?'up':'dn'}">${money(rAll)}</b><span>전체 실현손익</span></div>
+    <div class="k"><b>${sells.length?Math.round(wins/sells.length*100)+'%':'-'}</b><span>매도 ${sells.length}건 중 이익</span></div><div class="k"><b>${all.filter(r=>r.t.side!=='open').length}</b><span>거래 수(기초 제외)</span></div>`;
+  const ed=(r,fld,txt,cls)=>`<td class="edit ${cls||''}" title="눌러서 수정" onclick="editTrade('${r.t.id}','${fld}')">${txt}</td>`;
+  tbl.innerHTML = `<tr><th class="l">날짜</th><th class="l">종목</th>${_owner?'':'<th class="l">사람</th>'}<th class="l">계좌</th><th class="l">구분</th><th>수량</th><th>단가</th><th>금액</th><th>수수료</th><th>실현손익</th><th>거래 후 보유 · 평단</th><th class="l">메모</th><th></th></tr>` +
+    (rows.map(r=>{ const t=r.t, amt=t.qty*t.price, rp=(r.realized!=null && r.cost)? r.realized/r.cost : null;
+      return `<tr>${ed(r,'trade_date',esc(t.trade_date),'l')}<td class="l row" onclick="openDetail('${t.symbol}')">${logo(t.symbol)}<b>${t.symbol}</b></td>${_owner?'':`<td class="l">${esc(t.owner||'나')}</td>`}<td class="l">${esc(t.account||'')}</td>
+        <td class="l"><span class="pill" style="margin:0;color:${t.side==='sell'?'#ff6b6b':t.side==='buy'?'#4c8dff':'#9fb4d8'};border:1px solid ${t.side==='sell'?'#ff6b6b':t.side==='buy'?'#4c8dff':'#3a4256'}">${SIDE_KO[t.side]}</span></td>
+        ${ed(r,'qty',fmt(t.qty, t.qty%1?4:0))}${ed(r,'price',fmt(t.price))}<td>${money(amt)}</td>${ed(r,'fee',Number(t.fee)?fmt(t.fee):'-')}
+        <td class="${r.realized==null?'':(r.realized>=0?'up':'dn')}">${r.realized==null?'':money(r.realized)+(rp!=null?`<br><span class="mute">${pct(rp)}</span>`:'')}${r.over?'<br><span class="dn">보유보다 많이 매도</span>':''}</td>
+        <td>${fmt(r.qtyAfter, r.qtyAfter%1?4:0)}주 · $${fmt(r.avgAfter)}</td>${ed(r,'note',esc(t.note||'')||'<span class="mute">+ 메모</span>','l')}
+        <td><button class="ghost" onclick="delTrade('${t.id}')">✕</button></td></tr>`; }).join('') || `<tr><td colspan="13" class="mute l">${f?'해당 종목 거래가 없습니다':'아직 거래 기록이 없습니다'}</td></tr>`);
+}
+// 기초 잔고(거래 기록 시작 전부터 갖고 있던 것) 넣기
+async function addOpening(rows){
+  const st=ledger().st, fresh=rows.filter(r=>!st[tkey(r)]), dup=rows.length-fresh.length;
+  if(dup) alert(`${dup}건은 이미 거래 기록이 있어 건너뜁니다. 추가로 산 것은 거래 탭에서 매수로 기록하세요`);
+  if(!fresh.length) return false;
+  if(!await sbInsert('desk_trades', fresh.map(r=>({owner:r.owner, symbol:r.symbol, account:r.account, trade_date:today(), side:'open', qty:r.qty, price:r.avg_cost, note:'기초 잔고(거래 기록 시작 전 보유)'})))) return false;
+  await syncPos(fresh.map(tkey)); return true;
 }
 async function addPos(){
   const sym=$('p_sym').value.trim().toUpperCase(), acct=$('p_acct').value.trim(), qty=Number($('p_qty').value)||0, avg=Number($('p_avg').value)||0, owner=($('p_owner').value.trim()||'나');
-  if(!sym) return; await sbUpsert('desk_positions',[{owner, symbol:sym, account:acct, qty, avg_cost:avg, updated_at:new Date().toISOString()}],'user_id,owner,symbol,account');
-  $('p_sym').value=''; $('p_qty').value=''; $('p_avg').value=''; refresh();
+  if(!sym) return; if(!(qty>0) || !(avg>0)){ alert('수량과 평단을 넣어 주세요'); return; }
+  if(await addOpening([{owner, symbol:sym, account:acct, qty, avg_cost:avg}])){ $('p_sym').value=''; $('p_qty').value=''; $('p_avg').value=''; }
 }
-async function delPos(sym, acct, owner){ if(!confirm(`${owner} · ${sym} (${acct||'계좌 없음'}) 보유 기록을 지울까요?`)) return; await sbDelete(`desk_positions?symbol=eq.${encodeURIComponent(sym)}&account=eq.${encodeURIComponent(acct)}&owner=eq.${encodeURIComponent(owner)}`); refresh(); }
+async function delPos(sym, acct, owner){
+  const n=_trades.filter(t=>tkey(t)===owner+'|'+sym+'|'+(acct||'')).length;
+  if(!confirm(`${owner} · ${sym} (${acct||'계좌 없음'}) 보유와 거래 기록 ${n}건을 모두 지울까요? 되돌릴 수 없습니다.\n(팔아서 없애는 것이면 취소하고 '매도'로 기록하세요)`)) return;
+  await sbDelete('desk_trades?'+posWhere(owner, sym, acct)); await sbDelete('desk_positions?'+posWhere(owner, sym, acct)); refresh();
+}
 function togglePaste(){ $('paste_box').classList.toggle('hidden'); }
 async function pastePos(){
   const lines=$('paste').value.split(/\n/).map(l=>l.trim()).filter(Boolean); const rows=[];
   for(const l of lines){ const c=l.split(/[\t,]|\s{2,}/).map(x=>x.trim()).filter(x=>x!==''); if(c.length<3) continue; const sym=c[0].toUpperCase().replace(/[^A-Z.\-]/g,''); if(!sym) continue;
-    rows.push({owner:($('p_owner').value.trim()||'나'), symbol:sym, qty:Number(String(c[1]).replace(/,/g,''))||0, avg_cost:Number(String(c[2]).replace(/[$,]/g,''))||0, account:c[3]||'', updated_at:new Date().toISOString()}); }
+    const qty=Number(String(c[1]).replace(/,/g,''))||0, avg=Number(String(c[2]).replace(/[$,]/g,''))||0; if(!(qty>0)) continue;
+    rows.push({owner:($('p_owner').value.trim()||'나'), symbol:sym, qty, avg_cost:avg, account:c[3]||''}); }
   if(!rows.length){ alert('읽을 수 있는 줄이 없습니다 (티커 수량 평단 [계좌])'); return; }
-  await sbUpsert('desk_positions', rows, 'user_id,owner,symbol,account'); $('paste').value=''; refresh();
+  if(await addOpening(rows)) $('paste').value='';
 }
 
 // ── 관심 ──

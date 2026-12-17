@@ -22,7 +22,7 @@
   tr.row:hover{ background:#1c2130; cursor:pointer } .up{ color:var(--up) } .dn{ color:var(--dn) } .mute{ color:var(--mute) }
   .tabs{ display:flex; gap:4px; border-bottom:1px solid var(--line); margin:10px 0 } .tabs button{ border:none; border-bottom:2px solid transparent; border-radius:0; background:transparent; padding:8px 12px }
   .tabs button.on{ border-bottom-color:var(--acc); color:#fff }
-  .hidden{ display:none } .wrap{ overflow:auto; max-height:70vh }
+  .hidden{ display:none } .wrap{ overflow:auto; max-height:calc(70vh / var(--z,1)) }
   .lg{ display:inline-block; vertical-align:middle; margin-right:7px; border-radius:50%; background:#fff; object-fit:contain; padding:2px; box-sizing:border-box }
   .lgx{ background:#2d3648; color:#9fb4d8; font-weight:700; text-align:center; line-height:1; padding:0; display:inline-flex; align-items:center; justify-content:center }
   .ndot{ display:inline-block; width:8px; height:8px; border-radius:50%; background:#ff9f1a; margin-left:5px; vertical-align:middle; cursor:pointer }
@@ -50,7 +50,8 @@
     <button class="ghost" onclick="refresh()">새로고침</button>
     <a class="mute" href="https://jch1696.github.io/kiwoom-monitor/" target="_blank">↗ 매매 모니터</a>
     <span id="asof" class="mute"></span>
-    <button class="ghost" onclick="logout()" style="margin-left:auto">로그아웃</button>
+    <span style="margin-left:auto;white-space:nowrap" title="글자 크기 (이 기기에만 적용)"><button class="ghost" onclick="setZoom(-10)">가−</button> <button class="ghost" id="zoom_lbl" onclick="setZoom(0)" title="눌러서 100%로">100%</button> <button class="ghost" onclick="setZoom(10)">가+</button></span>
+    <button class="ghost" onclick="logout()">로그아웃</button>
   </div>
   <div class="tabs">
     <button class="on" data-tab="port" onclick="showTab('port')">보유</button>
@@ -85,7 +86,7 @@
       </div>
       <div class="srow">
         <input id="t_note" placeholder="메모 — 왜 샀는지/팔았는지 (나중에 복기할 때 봅니다)" style="flex:1;min-width:260px">
-        <button class="primary" onclick="addTrade('buy')">매수 기록</button><button class="danger" onclick="addTrade('sell')">매도 기록</button>
+        <button class="primary" onclick="addTrade('buy')">매수 기록</button><button class="danger" onclick="addTrade('sell')">매도 기록</button><button class="ghost" title="위에서 고른 사람·종목·계좌·날짜로 받은 배당금을 기록" onclick="addDiv()">배당 기록</button>
       </div>
       <div class="mute" id="t_hint">기록하면 보유 탭의 수량·평단이 자동으로 바뀝니다. 평단은 이동평균(증권사 앱과 같은 방식), 수수료는 평단에 넣지 않고 손익에서 뺍니다.</div>
     </div>
@@ -155,10 +156,10 @@ async function sbUpsert(table, rows, conflict){ const r=await fetch(`${URL_}/res
 async function sbDelete(path){ const r=await fetch(`${URL_}/rest/v1/${path}`,{method:'DELETE',headers:H({Prefer:'return=minimal'})}); return r.ok; }
 
 async function refresh(){
-  const [pos, watch, fund, ins, px, fil, trd] = await Promise.all([
+  const [pos, watch, fund, ins, px, fil, trd, stg] = await Promise.all([
     sbGet('desk_positions?select=*&order=symbol'), sbGet('desk_watch?select=*&order=symbol'),
-    sbGet('desk_fundamentals?select=*'), sbGet('desk_insider?select=*'), sbGet('desk_prices?select=symbol,asof,closes'), sbGet('desk_filings?select=*'), sbGet('desk_trades?select=*&order=trade_date.asc,created_at.asc')]);
-  _trades = trd||[];
+    sbGet('desk_fundamentals?select=*'), sbGet('desk_insider?select=*'), sbGet('desk_prices?select=symbol,asof,closes'), sbGet('desk_filings?select=*'), sbGet('desk_trades?select=*&order=trade_date.asc,created_at.asc'), sbGet('desk_settings?select=data')]);
+  _trades = trd||[]; if(stg && stg[0]) _settings = stg[0].data||{};
   _fil={}; (fil||[]).forEach(r=>_fil[r.symbol]=r);
   _pos=pos||[]; _watch=watch||[]; _fund={}; _ins={}; _px={};
   (fund||[]).forEach(r=>_fund[r.symbol]=r); (ins||[]).forEach(r=>_ins[r.symbol]=r); (px||[]).forEach(r=>_px[r.symbol]=r);
@@ -167,13 +168,26 @@ async function refresh(){
   drawAll();
 }
 function showTab(t){ _tab=t; document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on', b.dataset.tab===t)); document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('hidden', p.dataset.pane!==t)); if(t==='detail') drawDetail(); }
-function owners(){ return [...new Set([..._pos.map(p=>p.owner||'나'), ..._watch.map(w=>w.owner||'나')])].sort((a,b)=>a.localeCompare(b,'ko')); }
+// 글자 크기: 화면 전체를 확대/축소. 기기마다 다르게 쓰도록 브라우저에 저장
+let _zoom = Math.min(200, Math.max(70, Number(lget('desk_zoom','100'))||100));
+function setZoom(d){ _zoom = d ? Math.min(200, Math.max(70, _zoom+d)) : 100; lset('desk_zoom', String(_zoom)); applyZoom(); }
+function applyZoom(){ document.body.style.zoom=_zoom/100; document.body.style.setProperty('--z', _zoom/100); $('zoom_lbl').textContent=_zoom+'%'; }
+// 사람 순서: 정한 순서(desk_settings 에 저장, 모든 기기 공통) → 나머지는 가나다순
+let _settings = {}, _orderEdit = false;
+function owners(){ const o=_settings.owner_order||[], ix=x=>{ const i=o.indexOf(x); return i<0?999:i; };
+  return [...new Set([..._pos.map(p=>p.owner||'나'), ..._watch.map(w=>w.owner||'나'), ..._trades.map(t=>t.owner||'나')])].sort((a,b)=>ix(a)-ix(b) || a.localeCompare(b,'ko')); }
+async function moveOwner(i, d){
+  const os=owners(), j=i+d; if(j<0||j>=os.length) return;
+  [os[i],os[j]]=[os[j],os[i]]; _settings=Object.assign({}, _settings, {owner_order:os}); drawAll();
+  await sbUpsert('desk_settings',[{data:_settings, updated_at:new Date().toISOString()}],'user_id');
+}
 function setOwner(o){ _owner=o||''; lset('desk_owner',_owner); if(_owner) ['p_owner','w_owner'].forEach(id=>{ $(id).value=''; }); if(_owner && _tf.owner!==_owner){ _tf.owner=_owner; if(_tf.sym) tradeAcct(); } drawAll(); }
 function curOwner(){ return _owner || '나'; }
 const byOwner = r => !_owner || (r.owner||'나')===_owner;
 function drawChips(){
   const os=owners(); const box=$('owner_chips'); if(!box) return;
-  box.innerHTML = os.length>1 ? [''].concat(os).map(o=>`<button class="${(_owner===o)?'primary':'ghost'}" onclick="setOwner('${esc(o).replace(/'/g,'')}')">${o?('👤 '+esc(o)):'전체'}</button>`).join('') : '';
+  box.innerHTML = os.length>1 ? [''].concat(os).map(o=>`<button class="${(_owner===o)?'primary':'ghost'}" onclick="setOwner('${esc(o).replace(/'/g,'')}')">${o?('👤 '+esc(o)):'전체'}</button>`).join('') + `<button class="ghost mute" title="사람 순서 바꾸기" onclick="_orderEdit=true;drawChips()">⇄ 순서</button>` : '';
+  if(_orderEdit && os.length>1) box.innerHTML = `<span class="mute">사람 순서</span>` + os.map((o,i)=>`<span style="display:inline-flex;align-items:center;gap:4px;border:1px solid #333b4a;border-radius:7px;padding:2px 4px"><button class="ghost" ${i?'':'disabled style="opacity:.3"'} onclick="moveOwner(${i},-1)">◀</button>${esc(o)}<button class="ghost" ${i<os.length-1?'':'disabled style="opacity:.3"'} onclick="moveOwner(${i},1)">▶</button></span>`).join('') + `<button class="primary" onclick="_orderEdit=false;drawChips()">완료</button>`;
   ['p_owner','w_owner'].forEach(id=>fillSel(id, os, $(id).value||curOwner(), '+ 새 사람…'));
   fillSel('p_acct', [...new Set([..._pos, ..._trades].map(x=>x.account||'').filter(Boolean))].sort(), $('p_acct').value, '+ 새 계좌…', '계좌 없음');
 }
@@ -245,7 +259,8 @@ function ledger(trades){
   (trades||_trades).slice().sort((a,b)=> a.trade_date<b.trade_date?-1 : a.trade_date>b.trade_date?1 : (a.created_at<b.created_at?-1:1)).forEach(t=>{
     const k=tkey(t), s=st[k]||(st[k]={qty:0, avg:0, owner:t.owner||'나', symbol:t.symbol, account:t.account||''});
     const q=Number(t.qty)||0, p=Number(t.price)||0, fee=Number(t.fee)||0, r={t, realized:null, over:false, avgBefore:s.avg};
-    if(t.side==='sell'){ const sq=Math.min(q, s.qty); r.over = q > s.qty+1e-9; r.realized=(p-s.avg)*sq-fee; r.cost=s.avg*sq; s.qty-=sq; if(s.qty<1e-9) s.qty=0; }
+    if(t.side==='div') r.div=q*p-fee;                       // 배당: 보유·평단은 그대로
+    else if(t.side==='sell'){ const sq=Math.min(q, s.qty); r.over = q > s.qty+1e-9; r.realized=(p-s.avg)*sq-fee; r.cost=s.avg*sq; s.qty-=sq; if(s.qty<1e-9) s.qty=0; }
     else { s.avg = (s.qty+q)>0 ? (s.avg*s.qty+p*q)/(s.qty+q) : 0; s.qty+=q; }
     r.qtyAfter=s.qty; r.avgAfter=s.avg; rows.push(r);
   });
@@ -330,21 +345,29 @@ async function addTrade(side){
   ['t_qty','t_price','t_fee','t_note'].forEach(id=>$(id).value='');
   await syncPos([k]);
 }
+async function addDiv(){
+  const owner=_tf.owner||'나', sym=_tf.sym, acct=_tf.acct||'', date=$('t_date').value||today();
+  if(!sym){ alert('먼저 사람과 종목을 골라 주세요'); return; }
+  const v=prompt(`${owner} · ${sym} (${acct||'계좌 없음'}) ${date}\n받은 배당금 총액을 달러로 넣어 주세요 (세금 뗀 뒤 실제 입금액)`,''); if(v==null) return;
+  const amt=Number(v.replace(/[$,\s]/g,'')); if(!(amt>0)){ alert('배당금 금액이 올바르지 않습니다'); return; }
+  if(await sbInsert('desk_trades',[{owner, symbol:sym, account:acct, trade_date:date, side:'div', qty:1, price:amt, fee:0, note:$('t_note').value.trim()}])){ $('t_note').value=''; await refresh(); }
+}
 async function delTrade(id){
   const t=_trades.find(x=>x.id===id); if(!t) return;
-  if(!confirm(`${t.trade_date} ${t.owner} · ${t.symbol} ${SIDE_KO[t.side]} ${fmt(t.qty,0)}주 기록을 지울까요? 보유 수량·평단이 다시 계산됩니다`)) return;
+  if(!confirm(`${t.trade_date} ${t.owner} · ${t.symbol} ${SIDE_KO[t.side]} ${t.side==='div'?'$'+fmt(t.price):fmt(t.qty,0)+'주'} 기록을 지울까요?${t.side==='div'?'':' 보유 수량·평단이 다시 계산됩니다'}`)) return;
   if(await sbDelete('desk_trades?id=eq.'+id)) await syncPos([tkey(t)]);
 }
 async function editTrade(id, field){
   const t=_trades.find(x=>x.id===id); if(!t) return;
-  const label={trade_date:'날짜(YYYY-MM-DD)', qty:'수량', price:'단가($)', fee:'수수료($)', note:'메모'}[field];
+  const label={trade_date:'날짜(YYYY-MM-DD)', qty:'수량', price:t.side==='div'?'배당금($, 세후)':'단가($)', fee:'수수료($)', note:'메모'}[field];
   const v=prompt(`${t.symbol} ${SIDE_KO[t.side]} — 새 ${label}`, String(t[field]??'')); if(v==null) return;
   let val=v.trim();
   if(field==='trade_date'){ if(!/^\d{4}-\d{2}-\d{2}$/.test(val)){ alert('날짜는 2026-12-15 처럼 넣어 주세요'); return; } }
   else if(field!=='note'){ val=Number(val.replace(/[$,]/g,'')); if(!(val>=0) || (field!=='fee' && !(val>0))){ alert(`${label} 값이 올바르지 않습니다`); return; } }
   if(await sbPatch('desk_trades?id=eq.'+id, {[field]:val})) await syncPos([tkey(t)]);
 }
-const SIDE_KO = {open:'기초', buy:'매수', sell:'매도'};
+const SIDE_KO = {open:'기초', buy:'매수', sell:'매도', div:'배당'};
+const SIDE_COL = {open:'#9fb4d8', buy:'#4c8dff', sell:'#ff6b6b', div:'#2ecc71'};
 function drawTrades(){
   const tbl=$('trade_tbl'); if(!tbl) return;
   if($('t_date') && !$('t_date').value) $('t_date').value=today();
@@ -354,20 +377,23 @@ function drawTrades(){
   const yr=String(new Date().getFullYear()), sells=all.filter(r=>r.t.side==='sell');
   const sum = list => list.reduce((a,r)=>a+(r.realized||0),0), buyFee = list => list.filter(r=>r.t.side==='buy').reduce((a,r)=>a+(Number(r.t.fee)||0),0);
   const rAll=sum(sells)-buyFee(all), thisY=all.filter(r=>r.t.trade_date.slice(0,4)===yr), rY=sum(thisY.filter(r=>r.t.side==='sell'))-buyFee(thisY);
+  const dvA=all.reduce((a,r)=>a+(r.div||0),0), dvY=thisY.reduce((a,r)=>a+(r.div||0),0);
   const wins=sells.filter(r=>r.realized>0).length;
   $('trade_sum').innerHTML = `<div class="k"><b class="${rY>=0?'up':'dn'}">${money(rY)}</b><span>${yr}년 실현손익</span></div><div class="k"><b class="${rAll>=0?'up':'dn'}">${money(rAll)}</b><span>전체 실현손익</span></div>
-    <div class="k"><b>${sells.length?Math.round(wins/sells.length*100)+'%':'-'}</b><span>매도 ${sells.length}건 중 이익</span></div><div class="k"><b>${all.filter(r=>r.t.side!=='open').length}</b><span>거래 수(기초 제외)</span></div>`;
-  $('t_views').innerHTML = [['list','거래 내역'],['sym','종목별 손익'],['month','월별 손익']].map(v=>`<button class="${_tview===v[0]?'primary':'ghost'}" onclick="_tview='${v[0]}';drawTrades()">${v[1]}</button>`).join('');
+    <div class="k"><b>${sells.length?Math.round(wins/sells.length*100)+'%':'-'}</b><span>매도 ${sells.length}건 중 이익</span></div><div class="k"><b>${all.filter(r=>r.t.side!=='open').length}</b><span>거래 수(기초 제외)</span></div>
+    <div class="k"><b class="${dvA?'up':''}">${dvA?money(dvA):'-'}</b><span>받은 배당 (올해 ${money(dvY)})</span></div>`;
+  $('t_views').innerHTML = [['list','거래 내역'],['sym','종목별 손익'],['month','월별 손익'],['after','매도 후 주가']].map(v=>`<button class="${_tview===v[0]?'primary':'ghost'}" onclick="_tview='${v[0]}';drawTrades()">${v[1]}</button>`).join('');
   $('t_filter').style.display = _tview==='month' ? 'none' : '';
   if(_tview==='sym'){ tbl.innerHTML = tradeBySym(all.filter(r=>!f || r.t.symbol.indexOf(f)>=0)); return; }
+  if(_tview==='after'){ tbl.innerHTML = tradeAfter(sells.filter(r=>!f || r.t.symbol.indexOf(f)>=0)); return; }
   if(_tview==='month'){ tbl.innerHTML = tradeByMonth(all); return; }
   const ed=(r,fld,txt,cls)=>`<td class="edit ${cls||''}" title="눌러서 수정" onclick="editTrade('${r.t.id}','${fld}')">${txt}</td>`;
   tbl.innerHTML = `<tr><th class="l">날짜</th><th class="l">종목</th>${_owner?'':'<th class="l">사람</th>'}<th class="l">계좌</th><th class="l">구분</th><th>수량</th><th>단가</th><th>금액</th><th>수수료</th><th>실현손익</th><th>거래 후 보유 · 평단</th><th class="l">메모</th><th></th></tr>` +
     (rows.map(r=>{ const t=r.t, amt=t.qty*t.price, rp=(r.realized!=null && r.cost)? r.realized/r.cost : null;
       return `<tr>${ed(r,'trade_date',esc(t.trade_date),'l')}<td class="l row" onclick="openDetail('${t.symbol}')">${logo(t.symbol)}<b>${t.symbol}</b></td>${_owner?'':`<td class="l">${esc(t.owner||'나')}</td>`}<td class="l">${esc(t.account||'')}</td>
-        <td class="l"><span class="pill" style="margin:0;color:${t.side==='sell'?'#ff6b6b':t.side==='buy'?'#4c8dff':'#9fb4d8'};border:1px solid ${t.side==='sell'?'#ff6b6b':t.side==='buy'?'#4c8dff':'#3a4256'}">${SIDE_KO[t.side]}</span></td>
-        ${ed(r,'qty',fmt(t.qty, t.qty%1?4:0))}${ed(r,'price',fmt(t.price))}<td>${money(amt)}</td>${ed(r,'fee',Number(t.fee)?fmt(t.fee):'-')}
-        <td class="${r.realized==null?'':(r.realized>=0?'up':'dn')}">${r.realized==null?'':money(r.realized)+(rp!=null?`<br><span class="mute">${pct(rp)}</span>`:'')}${r.over?'<br><span class="dn">보유보다 많이 매도</span>':''}</td>
+        <td class="l"><span class="pill" style="margin:0;color:${SIDE_COL[t.side]};border:1px solid ${SIDE_COL[t.side]}">${SIDE_KO[t.side]}</span></td>
+        ${t.side==='div'?`<td></td><td></td>${ed(r,'price','$'+fmt(t.price))}`:`${ed(r,'qty',fmt(t.qty, t.qty%1?4:0))}${ed(r,'price',fmt(t.price))}<td>${money(amt)}</td>`}${ed(r,'fee',Number(t.fee)?fmt(t.fee):'-')}
+        <td class="${r.realized==null?(r.div?'up':''):(r.realized>=0?'up':'dn')}">${r.realized==null?(r.div?'배당':''):money(r.realized)+(rp!=null?`<br><span class="mute">${pct(rp)}</span>`:'')}${r.over?'<br><span class="dn">보유보다 많이 매도</span>':''}</td>
         <td>${fmt(r.qtyAfter, r.qtyAfter%1?4:0)}주 · $${fmt(r.avgAfter)}</td>${ed(r,'note',esc(t.note||'')||'<span class="mute">+ 메모</span>','l')}
         <td><button class="ghost" onclick="delTrade('${t.id}')">✕</button></td></tr>`; }).join('') || `<tr><td colspan="13" class="mute l">${f?'해당 종목 거래가 없습니다':'아직 거래 기록이 없습니다'}</td></tr>`);
 }
@@ -376,27 +402,44 @@ const udc = v => v>0 ? 'up' : v<0 ? 'dn' : '';
 // 종목별: 실현손익(판 것) + 평가손익(아직 들고 있는 것) = 합계. 매수금액에는 기초 잔고도 포함
 function tradeBySym(rows){
   const g={}, st=ledger().st;
-  rows.forEach(r=>{ const t=r.t, x=g[t.symbol]||(g[t.symbol]={sym:t.symbol, buy:0, sell:0, n:0, realized:0, cost:0, qty:0, held:0, unreal:0}); const amt=t.qty*t.price;
+  rows.forEach(r=>{ const t=r.t, x=g[t.symbol]||(g[t.symbol]={sym:t.symbol, buy:0, sell:0, n:0, realized:0, cost:0, qty:0, held:0, unreal:0, div:0}); const amt=t.qty*t.price;
+    if(t.side==='div'){ x.div+=r.div; return; }
     if(t.side==='sell'){ x.sell+=amt; x.n++; x.realized+=r.realized||0; x.cost+=r.cost||0; } else { x.buy+=amt; if(t.side==='buy') x.realized-=Number(t.fee)||0; } });
   Object.values(st).filter(byOwner).forEach(h=>{ const x=g[h.symbol]; if(!x || !(h.qty>0)) return; const px=metrics(h.symbol).price; x.qty+=h.qty; x.held+=h.avg*h.qty; if(px) x.unreal+=(px-h.avg)*h.qty; });
-  const list=Object.values(g).map(x=>Object.assign(x,{total:x.realized+x.unreal})).sort((a,b)=>b.total-a.total);
-  const T=list.reduce((a,x)=>({buy:a.buy+x.buy, sell:a.sell+x.sell, n:a.n+x.n, realized:a.realized+x.realized, cost:a.cost+x.cost, held:a.held+x.held, unreal:a.unreal+x.unreal, total:a.total+x.total}), {buy:0,sell:0,n:0,realized:0,cost:0,held:0,unreal:0,total:0});
+  const list=Object.values(g).map(x=>Object.assign(x,{total:x.realized+x.unreal+x.div})).sort((a,b)=>b.total-a.total);
+  const T=list.reduce((a,x)=>({buy:a.buy+x.buy, sell:a.sell+x.sell, n:a.n+x.n, realized:a.realized+x.realized, cost:a.cost+x.cost, held:a.held+x.held, unreal:a.unreal+x.unreal, total:a.total+x.total, div:a.div+x.div}), {div:0,buy:0,sell:0,n:0,realized:0,cost:0,held:0,unreal:0,total:0});
   const cells = x => `<td>${money(x.buy)}</td><td>${x.sell?money(x.sell):'-'}</td><td>${x.n||'-'}</td><td class="${udc(x.realized)}">${(x.n||x.realized)?money(x.realized):'-'}${x.cost?`<br><span class="mute">${pct(x.realized/x.cost)}</span>`:''}</td>`;
-  return `<tr><th class="l">종목</th><th>매수금액</th><th>매도금액</th><th>매도 건수</th><th>실현손익</th><th>보유</th><th>평가손익</th><th>합계 (실현+평가)</th></tr>` +
-    (list.map(x=>`<tr class="row" onclick="openDetail('${x.sym}')"><td class="l">${logo(x.sym)}<b>${x.sym}</b> <span class="mute">${esc(metrics(x.sym).name||'').slice(0,22)}</span></td>${cells(x)}<td>${x.qty?fmt(x.qty, x.qty%1?4:0)+'주':'<span class="mute">다 팜</span>'}</td><td class="${udc(x.unreal)}">${x.qty?money(x.unreal):'-'}${x.held?`<br><span class="mute">${pct(x.unreal/x.held)}</span>`:''}</td><td class="${udc(x.total)}"><b>${money(x.total)}</b></td></tr>`).join('')
-     || '<tr><td colspan="8" class="mute l">거래 기록이 없습니다</td></tr>') +
-    (list.length>1 ? `<tr style="border-top:2px solid #3a4256"><td class="l"><b>합계</b></td>${cells(T)}<td></td><td class="${udc(T.unreal)}">${money(T.unreal)}</td><td class="${udc(T.total)}"><b>${money(T.total)}</b></td></tr>` : '');
+  return `<tr><th class="l">종목</th><th>매수금액</th><th>매도금액</th><th>매도 건수</th><th>실현손익</th><th>보유</th><th>평가손익</th><th>배당</th><th>합계 (실현+평가+배당)</th></tr>` +
+    (list.map(x=>`<tr class="row" onclick="openDetail('${x.sym}')"><td class="l">${logo(x.sym)}<b>${x.sym}</b> <span class="mute">${esc(metrics(x.sym).name||'').slice(0,22)}</span></td>${cells(x)}<td>${x.qty?fmt(x.qty, x.qty%1?4:0)+'주':'<span class="mute">다 팜</span>'}</td><td class="${udc(x.unreal)}">${x.qty?money(x.unreal):'-'}${x.held?`<br><span class="mute">${pct(x.unreal/x.held)}</span>`:''}</td><td class="${udc(x.div)}">${x.div?money(x.div):'-'}</td><td class="${udc(x.total)}"><b>${money(x.total)}</b></td></tr>`).join('')
+     || '<tr><td colspan="9" class="mute l">거래 기록이 없습니다</td></tr>') +
+    (list.length>1 ? `<tr style="border-top:2px solid #3a4256"><td class="l"><b>합계</b></td>${cells(T)}<td></td><td class="${udc(T.unreal)}">${money(T.unreal)}</td><td class="${udc(T.div)}">${T.div?money(T.div):'-'}</td><td class="${udc(T.total)}"><b>${money(T.total)}</b></td></tr>` : '');
+}
+// 매도 후 주가: 판 값과 그 뒤 주가 비교. 매도 뒤 분할이 있었으면 판 값을 지금 기준으로 맞춘다
+function afterSale(t){
+  const m=metrics(t.symbol), closes=m.closes||[], later=closes.filter(c=>c.d>t.trade_date);
+  const k=((m.d||{}).splits||[]).filter(x=>x.date>t.trade_date).reduce((a,x)=>a*(Number(x.ratio)||1),1), sell=t.price/k, qty=t.qty*k;
+  const plus=n=>{ const d=new Date(t.trade_date+'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth()+n); const iso=d.toISOString().slice(0,10); const c=closes.length && closes[0].d<=t.trade_date ? later.find(x=>x.d>=iso) : null; return c?c.c/sell-1:null; };
+  const now=m.price||null;
+  return {sell, qty, now, chg:now?now/sell-1:null, diff:now?(now-sell)*qty:null, m1:plus(1), m3:plus(3), hi:later.length?Math.max(...later.map(c=>c.c))/sell-1:null,
+    live:_pos.some(p=>p.symbol===t.symbol)||_watch.some(w=>w.symbol===t.symbol)};
+}
+function tradeAfter(sells){
+  const list=sells.map(r=>({r, a:afterSale(r.t)})).reverse(); if(!list.length) return '<tr><td class="mute l">매도 기록이 아직 없습니다</td></tr>';
+  const col=v=>v==null?'':v>0?'dn':v<0?'up':'', tot=list.reduce((a,x)=>a+(x.a.diff||0),0), good=list.filter(x=>x.a.chg!=null && x.a.chg<0).length, n=list.filter(x=>x.a.chg!=null).length;
+  return `<tr><th class="l">매도일</th><th class="l">종목</th>${_owner?'':'<th class="l">사람</th>'}<th>수량</th><th>판 값</th><th>지금 주가</th><th>판 뒤 등락</th><th>1달 뒤</th><th>3달 뒤</th><th>판 뒤 최고</th><th>안 팔았다면</th><th class="l">메모</th></tr>` +
+    list.map(({r,a})=>{ const t=r.t; return `<tr class="row" onclick="openDetail('${t.symbol}')"><td class="l">${esc(t.trade_date)}</td><td class="l">${logo(t.symbol)}<b>${t.symbol}</b>${a.live?'':`<br><span class="mute" style="white-space:normal">시세 멈춤 — 관심에 추가하면 갱신</span>`}</td>${_owner?'':`<td class="l">${esc(t.owner||'나')}</td>`}<td>${fmt(a.qty, a.qty%1?4:0)}</td><td>${fmt(a.sell)}</td><td>${fmt(a.now)}</td><td class="${col(a.chg)}"><b>${pct(a.chg)}</b></td><td class="${col(a.m1)}">${pct(a.m1)}</td><td class="${col(a.m3)}">${pct(a.m3)}</td><td class="mute">${pct(a.hi)}</td><td class="${col(a.diff)}">${a.diff==null?'-':(a.diff>0?'+':'')+money(a.diff)}</td><td class="l" style="white-space:normal">${esc(t.note||'')}</td></tr>`; }).join('') +
+    `<tr style="border-top:2px solid #3a4256"><td class="l" colspan="${_owner?9:10}"><b>합계</b> <span class="mute">${n}건 중 ${good}건은 판 뒤 내렸습니다. 초록 = 판 뒤 내림(잘 판 것), 빨강 = 판 뒤 오름</span></td><td class="${col(tot)}"><b>${(tot>0?'+':'')+money(tot)}</b></td><td></td></tr>`;
 }
 // 월별: 그 달에 판 것의 실현손익(매수 수수료 차감). 기초 잔고는 매수금액에서 뺀다. 해가 바뀌면 연 합계 줄
 function tradeByMonth(rows){
   const g={};
-  rows.forEach(r=>{ const t=r.t; if(t.side==='open') return; const k=t.trade_date.slice(0,7), x=g[k]||(g[k]={k, buy:0, sell:0, nb:0, ns:0, realized:0, cost:0}); const amt=t.qty*t.price;
+  rows.forEach(r=>{ const t=r.t; if(t.side==='open') return; const k=t.trade_date.slice(0,7), x=g[k]||(g[k]={k, buy:0, sell:0, nb:0, ns:0, realized:0, cost:0, div:0}); if(t.side==='div'){ x.div+=r.div; return; } const amt=t.qty*t.price;
     if(t.side==='sell'){ x.sell+=amt; x.ns++; x.realized+=r.realized||0; x.cost+=r.cost||0; } else { x.buy+=amt; x.nb++; x.realized-=Number(t.fee)||0; } });
   const keys=Object.keys(g).sort().reverse(); if(!keys.length) return '<tr><td class="mute l">매수·매도 기록이 아직 없습니다 (기초 잔고만 있음)</td></tr>';
-  const line=(label,x,bold)=>`<tr${bold?' style="border-top:2px solid #3a4256;background:#151922"':''}><td class="l">${bold?`<b>${label}</b>`:label}</td><td>${x.nb?money(x.buy):'-'}<br><span class="mute">${x.nb||0}건</span></td><td>${x.ns?money(x.sell):'-'}<br><span class="mute">${x.ns||0}건</span></td><td class="${udc(x.realized)}">${bold?'<b>':''}${money(x.realized)}${bold?'</b>':''}${x.cost?`<br><span class="mute">${pct(x.realized/x.cost)}</span>`:''}</td></tr>`;
-  let out='<tr><th class="l">기간</th><th>매수</th><th>매도</th><th>실현손익</th></tr>', yr='', acc=null;
+  const line=(label,x,bold)=>`<tr${bold?' style="border-top:2px solid #3a4256;background:#151922"':''}><td class="l">${bold?`<b>${label}</b>`:label}</td><td>${x.nb?money(x.buy):'-'}<br><span class="mute">${x.nb||0}건</span></td><td>${x.ns?money(x.sell):'-'}<br><span class="mute">${x.ns||0}건</span></td><td class="${udc(x.realized)}">${bold?'<b>':''}${money(x.realized)}${bold?'</b>':''}${x.cost?`<br><span class="mute">${pct(x.realized/x.cost)}</span>`:''}</td><td class="${udc(x.div)}">${x.div?money(x.div):'-'}</td><td class="${udc(x.realized+x.div)}"><b>${money(x.realized+x.div)}</b></td></tr>`;
+  let out='<tr><th class="l">기간</th><th>매수</th><th>매도</th><th>실현손익</th><th>배당</th><th>합계</th></tr>', yr='', acc=null;
   const flush=()=>{ if(acc) out+=line(yr+'년 합계', acc, true); };
-  keys.forEach(k=>{ const y=k.slice(0,4); if(y!==yr){ flush(); yr=y; acc={buy:0,sell:0,nb:0,ns:0,realized:0,cost:0}; } const x=g[k]; ['buy','sell','nb','ns','realized','cost'].forEach(f=>acc[f]+=x[f]); out+=line(k, x, false); });
+  keys.forEach(k=>{ const y=k.slice(0,4); if(y!==yr){ flush(); yr=y; acc={buy:0,sell:0,nb:0,ns:0,realized:0,cost:0,div:0}; } const x=g[k]; ['buy','sell','nb','ns','realized','cost','div'].forEach(f=>acc[f]+=x[f]); out+=line(k, x, false); });
   flush(); return out;
 }
 // 기초 잔고(거래 기록 시작 전부터 갖고 있던 것) 넣기
@@ -513,17 +556,18 @@ function symTrades(sym){
   const L=ledger(), rows=L.rows.filter(r=>r.t.symbol===sym && byOwner(r.t)), hs=Object.values(L.st).filter(h=>h.symbol===sym && byOwner(h) && h.qty>0);
   const qty=hs.reduce((a,h)=>a+h.qty,0), cost=hs.reduce((a,h)=>a+h.avg*h.qty,0), avg=qty?cost/qty:0, px=metrics(sym).price;
   const realized=rows.reduce((a,r)=>a+(r.t.side==='sell'?(r.realized||0):r.t.side==='buy'?-(Number(r.t.fee)||0):0),0);
-  return {rows, qty, avg, cost, realized, unreal:(qty&&px)?(px-avg)*qty:0, marks:rows.map(r=>({d:r.t.trade_date, side:r.t.side, price:Number(r.t.price), qty:Number(r.t.qty), note:r.t.note}))};
+  const div=rows.reduce((a,r)=>a+(r.div||0),0);
+  return {rows, div, qty, avg, cost, realized, unreal:(qty&&px)?(px-avg)*qty:0, marks:rows.filter(r=>r.t.side!=='div').map(r=>({d:r.t.trade_date, side:r.t.side, price:Number(r.t.price), qty:Number(r.t.qty), note:r.t.note}))};
 }
 function symTradeCard(sym, T){
   if(!T.rows.length) return '';
-  const tot=T.realized+T.unreal;
+  const tot=T.realized+T.unreal+T.div;
   return `<div class="card"><h2 style="margin-top:0">내 거래</h2>
     <div class="kpi" style="margin-bottom:8px"><div class="k"><b>${T.qty?fmt(T.qty, T.qty%1?4:0)+'주':'다 팜'}</b><span>보유${T.qty?' · 평단 $'+fmt(T.avg):''}</span></div>
       <div class="k"><b class="${udc(T.unreal)}">${T.qty?money(T.unreal):'-'}</b><span>평가손익${T.cost?' '+pct(T.unreal/T.cost):''}</span></div>
-      <div class="k"><b class="${udc(T.realized)}">${money(T.realized)}</b><span>실현손익</span></div><div class="k"><b class="${udc(tot)}">${money(tot)}</b><span>합계</span></div></div>
+      <div class="k"><b class="${udc(T.realized)}">${money(T.realized)}</b><span>실현손익</span></div>${T.div?`<div class="k"><b class="up">${money(T.div)}</b><span>배당</span></div>`:''}<div class="k"><b class="${udc(tot)}">${money(tot)}</b><span>합계</span></div></div>
     <div class="wrap" style="max-height:300px"><table><tr><th class="l">날짜</th>${_owner?'':'<th class="l">사람</th>'}<th class="l">구분</th><th>수량</th><th>단가</th><th>실현손익</th><th class="l">메모</th></tr>
-    ${T.rows.slice().reverse().map(r=>{ const t=r.t, c=t.side==='sell'?'#ff6b6b':t.side==='buy'?'#4c8dff':'#9fb4d8'; return `<tr><td class="l">${esc(t.trade_date)}</td>${_owner?'':`<td class="l">${esc(t.owner||'나')}</td>`}<td class="l" style="color:${c}">${SIDE_KO[t.side]}</td><td>${fmt(t.qty, t.qty%1?4:0)}</td><td>${fmt(t.price)}</td><td class="${udc(r.realized)}">${r.realized==null?'':money(r.realized)}</td><td class="l" style="white-space:normal">${esc(t.note||'')}</td></tr>`; }).join('')}</table></div>
+    ${T.rows.slice().reverse().map(r=>{ const t=r.t, c=SIDE_COL[t.side]; return `<tr><td class="l">${esc(t.trade_date)}</td>${_owner?'':`<td class="l">${esc(t.owner||'나')}</td>`}<td class="l" style="color:${c}">${SIDE_KO[t.side]}</td><td>${t.side==='div'?'':fmt(t.qty, t.qty%1?4:0)}</td><td>${t.side==='div'?'':fmt(t.price)}</td><td class="${udc(r.div||r.realized)}">${r.div?'$'+fmt(r.div):r.realized==null?'':money(r.realized)}</td><td class="l" style="white-space:normal">${esc(t.note||'')}</td></tr>`; }).join('')}</table></div>
     <div class="srow"><button class="ghost" onclick="$('t_filter').value='${sym}';_tview='list';showTab('trades');drawTrades()">거래 탭에서 기록·수정</button></div></div>`;
 }
 function bars(items, fmtv, w=900, h=220){
@@ -605,6 +649,7 @@ async function saveNote(sym){
   const ok=await sbUpsert('desk_watch',[row],'user_id,owner,symbol'); $('d_msg').textContent= ok?'저장됨':'실패'; if(ok){ const i=_watch.findIndex(w=>w.symbol===sym && (w.owner||'나')===row.owner); if(i>=0) Object.assign(_watch[i],row); else _watch.push(row); drawWatch(); }
 }
 
+applyZoom();
 (async ()=>{
   if(!URL_||!KEY_){ $('login_msg').textContent='Supabase 설정이 비어 있습니다 (publish 스크립트로 주입).'; }
   $('email').value=lget('desk_email','');

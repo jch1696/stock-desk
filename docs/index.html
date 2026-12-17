@@ -281,7 +281,7 @@ async function syncPos(keys){
       await sbDelete('desk_positions?'+posWhere(owner, sym, acct));
       // 다 판 종목: 다른 계좌에도 없고 관심에도 없으면 관심에 남겨야 시세·소식이 계속 수집된다
       const still=Object.keys(st).some(x=>x!==k && st[x].qty>0 && st[x].symbol===sym), watched=_watch.some(w=>w.symbol===sym);
-      if(had && !still && !watched && confirm(`${sym} 을(를) 다 팔았습니다. 관심 목록에 남겨 둘까요? (남겨야 시세·소식이 계속 갱신됩니다)`))
+      if(had && !still && !watched && confirm(`${sym} 을(를) 다 팔았습니다. 관심 목록에 남겨 둘까요? (남기지 않아도 판 뒤 1년간 시세는 갱신됩니다)`))
         await sbUpsert('desk_watch',[{owner, symbol:sym, tags:'매도함', updated_at:new Date().toISOString()}],'user_id,owner,symbol');
     }
   }
@@ -419,15 +419,16 @@ function afterSale(t){
   const m=metrics(t.symbol), closes=m.closes||[], later=closes.filter(c=>c.d>t.trade_date);
   const k=((m.d||{}).splits||[]).filter(x=>x.date>t.trade_date).reduce((a,x)=>a*(Number(x.ratio)||1),1), sell=t.price/k, qty=t.qty*k;
   const plus=n=>{ const d=new Date(t.trade_date+'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth()+n); const iso=d.toISOString().slice(0,10); const c=closes.length && closes[0].d<=t.trade_date ? later.find(x=>x.d>=iso) : null; return c?c.c/sell-1:null; };
-  const now=m.price||null;
+  const asof=(_fund[t.symbol]||{}).asof, seen=asof?new Date(new Date(asof).getTime()+9*36e5).toISOString().slice(0,10):'';   // 시세 받은 날(한국)
+  const now=(m.price && seen>t.trade_date) ? m.price : null;      // 팔기 전에 받은 시세는 쓰지 않는다
   return {sell, qty, now, chg:now?now/sell-1:null, diff:now?(now-sell)*qty:null, m1:plus(1), m3:plus(3), hi:later.length?Math.max(...later.map(c=>c.c))/sell-1:null,
-    live:_pos.some(p=>p.symbol===t.symbol)||_watch.some(w=>w.symbol===t.symbol)};
+    live:_pos.some(p=>p.symbol===t.symbol)||_watch.some(w=>w.symbol===t.symbol)||(Date.now()-new Date(t.trade_date).getTime())<365*864e5};
 }
 function tradeAfter(sells){
   const list=sells.map(r=>({r, a:afterSale(r.t)})).reverse(); if(!list.length) return '<tr><td class="mute l">매도 기록이 아직 없습니다</td></tr>';
   const col=v=>v==null?'':v>0?'dn':v<0?'up':'', tot=list.reduce((a,x)=>a+(x.a.diff||0),0), good=list.filter(x=>x.a.chg!=null && x.a.chg<0).length, n=list.filter(x=>x.a.chg!=null).length;
   return `<tr><th class="l">매도일</th><th class="l">종목</th>${_owner?'':'<th class="l">사람</th>'}<th>수량</th><th>판 값</th><th>지금 주가</th><th>판 뒤 등락</th><th>1달 뒤</th><th>3달 뒤</th><th>판 뒤 최고</th><th>안 팔았다면</th><th class="l">메모</th></tr>` +
-    list.map(({r,a})=>{ const t=r.t; return `<tr class="row" onclick="openDetail('${t.symbol}')"><td class="l">${esc(t.trade_date)}</td><td class="l">${logo(t.symbol)}<b>${t.symbol}</b>${a.live?'':`<br><span class="mute" style="white-space:normal">시세 멈춤 — 관심에 추가하면 갱신</span>`}</td>${_owner?'':`<td class="l">${esc(t.owner||'나')}</td>`}<td>${fmt(a.qty, a.qty%1?4:0)}</td><td>${fmt(a.sell)}</td><td>${fmt(a.now)}</td><td class="${col(a.chg)}"><b>${pct(a.chg)}</b></td><td class="${col(a.m1)}">${pct(a.m1)}</td><td class="${col(a.m3)}">${pct(a.m3)}</td><td class="mute">${pct(a.hi)}</td><td class="${col(a.diff)}">${a.diff==null?'-':(a.diff>0?'+':'')+money(a.diff)}</td><td class="l" style="white-space:normal">${esc(t.note||'')}</td></tr>`; }).join('') +
+    list.map(({r,a})=>{ const t=r.t; return `<tr class="row" onclick="openDetail('${t.symbol}')"><td class="l">${esc(t.trade_date)}</td><td class="l">${logo(t.symbol)}<b>${t.symbol}</b>${a.live?'':`<br><span class="mute" style="white-space:normal">시세 멈춤 — 관심에 추가하면 갱신</span>`}</td>${_owner?'':`<td class="l">${esc(t.owner||'나')}</td>`}<td>${fmt(a.qty, a.qty%1?4:0)}</td><td>${fmt(a.sell)}</td><td>${a.now==null?'<span class="mute">다음 수집 후</span>':fmt(a.now)}</td><td class="${col(a.chg)}"><b>${pct(a.chg)}</b></td><td class="${col(a.m1)}">${pct(a.m1)}</td><td class="${col(a.m3)}">${pct(a.m3)}</td><td class="mute">${pct(a.hi)}</td><td class="${col(a.diff)}">${a.diff==null?'-':(a.diff>0?'+':'')+money(a.diff)}</td><td class="l" style="white-space:normal">${esc(t.note||'')}</td></tr>`; }).join('') +
     `<tr style="border-top:2px solid #3a4256"><td class="l" colspan="${_owner?9:10}"><b>합계</b> <span class="mute">${n}건 중 ${good}건은 판 뒤 내렸습니다. 초록 = 판 뒤 내림(잘 판 것), 빨강 = 판 뒤 오름</span></td><td class="${col(tot)}"><b>${(tot>0?'+':'')+money(tot)}</b></td><td></td></tr>`;
 }
 // 월별: 그 달에 판 것의 실현손익(매수 수수료 차감). 기초 잔고는 매수금액에서 뺀다. 해가 바뀌면 연 합계 줄

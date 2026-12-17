@@ -15,7 +15,7 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -131,6 +131,9 @@ def main():
         syms = [s for s in a.symbols.split(",") if s.strip()]
     else:
         rows = sb.get("desk_positions?select=symbol") + sb.get("desk_watch?select=symbol")
+        # 판 지 1년 안 된 종목도 계속 수집한다(거래 탭 '매도 후 주가')
+        since = (datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d")
+        rows += sb.get(f"desk_trades?select=symbol&side=eq.sell&trade_date=gte.{since}")
         syms = sorted({r["symbol"].upper() for r in rows})
     log.info(f"{len(syms)} 종목: {', '.join(syms)}")
     prev_feed = {}                                   # 이전 소식(요약·번역 재사용)

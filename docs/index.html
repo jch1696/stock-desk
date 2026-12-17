@@ -65,12 +65,12 @@
   <div class="pane" data-pane="port">
     <div class="card">
       <div class="srow">
-        <b>기초 잔고 추가</b> <input id="p_owner" placeholder="사람 (예: 나, 유라)" style="width:100px" list="owners"><input id="p_sym" placeholder="티커 (예: NVDA)" style="width:110px;text-transform:uppercase">
-        <input id="p_acct" placeholder="계좌/증권사" style="width:120px"><input id="p_qty" placeholder="수량" style="width:80px"><input id="p_avg" placeholder="평단($)" style="width:90px">
-        <button class="primary" onclick="addPos()">추가</button> <span class="mute">이미 갖고 있던 종목을 처음 넣을 때만. 새로 사고판 것은 <a href="#" onclick="showTab('trades');return false">거래</a> 탭에 기록</span>
+        <b>기초 잔고 추가</b> <select id="p_owner" title="사람" onchange="pickNew(this,'새 사람 이름')"></select><input id="p_sym" placeholder="티커 (예: NVDA)" style="width:110px;text-transform:uppercase">
+        <select id="p_acct" title="계좌/증권사" onchange="pickNew(this,'새 계좌/증권사 이름')"></select><input id="p_qty" placeholder="수량" style="width:80px"><input id="p_avg" placeholder="평단($)" style="width:90px">
+        <button class="primary" onclick="addPos()">추가</button> <span class="mute">이미 갖고 있던 종목을 처음 넣을 때만. 새로 사고판 것은 <a href="#" style="color:#7aa7ff" onclick="showTab('trades');return false">거래</a> 탭에 기록</span>
         <button class="ghost" onclick="togglePaste()">엑셀 붙여넣기 ▾</button>
       </div>
-      <div id="paste_box" class="hidden"><textarea id="paste" placeholder="티커 [탭] 수량 [탭] 평단 [탭] 계좌  — 한 줄에 하나 (계좌 생략 가능). 사람은 위 사람 칸 값으로 들어갑니다"></textarea><datalist id="owners"></datalist><div class="srow"><button onclick="pastePos()">가져오기</button></div></div>
+      <div id="paste_box" class="hidden"><textarea id="paste" placeholder="티커 [탭] 수량 [탭] 평단 [탭] 계좌  — 한 줄에 하나 (계좌 생략 가능). 사람은 위 사람 칸 값으로 들어갑니다"></textarea><div class="srow"><button onclick="pastePos()">가져오기</button></div></div>
     </div>
     <div id="port_sum" class="kpi" style="margin:10px 0"></div>
     <div class="card wrap"><table id="port_tbl"></table></div>
@@ -95,7 +95,7 @@
   </div>
 
   <div class="pane hidden" data-pane="watch">
-    <div class="card"><div class="srow"><b>관심 추가</b> <input id="w_owner" placeholder="사람" style="width:100px" list="owners"><input id="w_sym" placeholder="티커" style="width:110px;text-transform:uppercase"><input id="w_tags" placeholder="태그 (예: 반도체, 배당)" style="width:200px"><button class="primary" onclick="addWatch()">추가</button></div></div>
+    <div class="card"><div class="srow"><b>관심 추가</b> <select id="w_owner" title="사람" onchange="pickNew(this,'새 사람 이름')"></select><input id="w_sym" placeholder="티커" style="width:110px;text-transform:uppercase"><input id="w_tags" placeholder="태그 (예: 반도체, 배당)" style="width:200px"><button class="primary" onclick="addWatch()">추가</button></div></div>
     <div class="card wrap" style="margin-top:10px"><table id="watch_tbl"></table></div>
   </div>
 
@@ -168,14 +168,26 @@ async function refresh(){
 }
 function showTab(t){ _tab=t; document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on', b.dataset.tab===t)); document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('hidden', p.dataset.pane!==t)); if(t==='detail') drawDetail(); }
 function owners(){ return [...new Set([..._pos.map(p=>p.owner||'나'), ..._watch.map(w=>w.owner||'나')])].sort((a,b)=>a.localeCompare(b,'ko')); }
-function setOwner(o){ _owner=o||''; lset('desk_owner',_owner); if(_owner && _tf.owner!==_owner){ _tf.owner=_owner; if(_tf.sym) tradeAcct(); } drawAll(); }
+function setOwner(o){ _owner=o||''; lset('desk_owner',_owner); if(_owner) ['p_owner','w_owner'].forEach(id=>{ $(id).value=''; }); if(_owner && _tf.owner!==_owner){ _tf.owner=_owner; if(_tf.sym) tradeAcct(); } drawAll(); }
 function curOwner(){ return _owner || '나'; }
 const byOwner = r => !_owner || (r.owner||'나')===_owner;
 function drawChips(){
   const os=owners(); const box=$('owner_chips'); if(!box) return;
   box.innerHTML = os.length>1 ? [''].concat(os).map(o=>`<button class="${(_owner===o)?'primary':'ghost'}" onclick="setOwner('${esc(o).replace(/'/g,'')}')">${o?('👤 '+esc(o)):'전체'}</button>`).join('') : '';
-  const dl=$('owners'); if(dl) dl.innerHTML=os.map(o=>`<option value="${esc(o)}">`).join('');
-  ['p_owner','w_owner'].forEach(id=>{ const e=$(id); if(e && !e.value) e.value=curOwner(); });
+  ['p_owner','w_owner'].forEach(id=>fillSel(id, os, $(id).value||curOwner(), '+ 새 사람…'));
+  fillSel('p_acct', [...new Set([..._pos, ..._trades].map(x=>x.account||'').filter(Boolean))].sort(), $('p_acct').value, '+ 새 계좌…', '계좌 없음');
+}
+// 드롭다운 채우기: 고른 값은 유지하고, 맨 아래 '+ 새 …'를 고르면 직접 입력
+function fillSel(id, list, cur, newLabel, emptyLabel){
+  const l=[...list]; if(cur && !l.includes(cur)) l.push(cur);
+  const e=$(id); e.innerHTML=(emptyLabel?optHtml('',emptyLabel,cur):'')+l.map(x=>optHtml(x,x,cur)).join('')+optHtml(NEW_,newLabel); e.value=cur; e.dataset.prev=cur;
+}
+function pickNew(e, msg){
+  if(e.value===NEW_){ const v=(prompt(msg)||'').trim();
+    if(!v || v===NEW_){ e.value=e.dataset.prev||''; return; }
+    if(![...e.options].some(o=>o.value===v)){ const o=document.createElement('option'); o.value=o.textContent=v; e.insertBefore(o, e.lastElementChild); }
+    e.value=v; }
+  e.dataset.prev=e.value;
 }
 function drawAll(){ drawChips(); drawPort(); drawTrades(); drawWatch(); drawCompare(); drawNews(); if(_tab==='detail') drawDetail(); }
 

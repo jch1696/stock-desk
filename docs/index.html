@@ -79,8 +79,8 @@
   <div class="pane hidden" data-pane="trades">
     <div class="card">
       <div class="srow">
-        <b>거래 기록</b> <input id="t_owner" placeholder="사람" style="width:90px" list="owners"><input id="t_sym" placeholder="티커" style="width:90px;text-transform:uppercase" onchange="tradeSymChanged()">
-        <input id="t_acct" placeholder="계좌/증권사" style="width:120px" list="t_accts"><datalist id="t_accts"></datalist>
+        <b>거래 기록</b> <select id="t_owner" title="사람" onchange="tradePick('owner')"></select><select id="t_sym" title="종목" style="max-width:230px" onchange="tradePick('sym')"></select>
+        <select id="t_acct" title="계좌/증권사" onchange="tradePick('acct')"></select>
         <input id="t_date" type="date" style="width:140px"><input id="t_qty" placeholder="수량" style="width:80px"><input id="t_price" placeholder="단가($)" style="width:90px"><input id="t_fee" placeholder="수수료($)" style="width:90px">
       </div>
       <div class="srow">
@@ -119,6 +119,7 @@ const DEFAULT_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS
 let URL_ = DEFAULT_URL, KEY_ = DEFAULT_KEY, TOKEN_ = '', USER_ = null;
 let _fil = {}, _newsKind = '', _newsMode = 'imp';
 let _pos = [], _watch = [], _fund = {}, _ins = {}, _px = {}, _tab = 'port', _sel = '', _sort = {all:['symbol',1], port:['symbol',1], watch:['symbol',1]};
+let _tf = {owner:'', sym:'', acct:''};   // 거래 입력 칸에서 고른 사람·종목·계좌
 let _owner = (()=>{ try { return localStorage.getItem('desk_owner')||''; } catch(e){ return ''; } })();   // ''=전체
 const $ = id => document.getElementById(id);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -167,14 +168,14 @@ async function refresh(){
 }
 function showTab(t){ _tab=t; document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on', b.dataset.tab===t)); document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('hidden', p.dataset.pane!==t)); if(t==='detail') drawDetail(); }
 function owners(){ return [...new Set([..._pos.map(p=>p.owner||'나'), ..._watch.map(w=>w.owner||'나')])].sort((a,b)=>a.localeCompare(b,'ko')); }
-function setOwner(o){ _owner=o||''; lset('desk_owner',_owner); drawAll(); }
+function setOwner(o){ _owner=o||''; lset('desk_owner',_owner); if(_owner && _tf.owner!==_owner){ _tf.owner=_owner; if(_tf.sym) tradeAcct(); } drawAll(); }
 function curOwner(){ return _owner || '나'; }
 const byOwner = r => !_owner || (r.owner||'나')===_owner;
 function drawChips(){
   const os=owners(); const box=$('owner_chips'); if(!box) return;
   box.innerHTML = os.length>1 ? [''].concat(os).map(o=>`<button class="${(_owner===o)?'primary':'ghost'}" onclick="setOwner('${esc(o).replace(/'/g,'')}')">${o?('👤 '+esc(o)):'전체'}</button>`).join('') : '';
   const dl=$('owners'); if(dl) dl.innerHTML=os.map(o=>`<option value="${esc(o)}">`).join('');
-  ['p_owner','w_owner','t_owner'].forEach(id=>{ const e=$(id); if(e && !e.value) e.value=curOwner(); });
+  ['p_owner','w_owner'].forEach(id=>{ const e=$(id); if(e && !e.value) e.value=curOwner(); });
 }
 function drawAll(){ drawChips(); drawPort(); drawTrades(); drawWatch(); drawCompare(); drawNews(); if(_tab==='detail') drawDetail(); }
 
@@ -259,17 +260,55 @@ async function syncPos(keys){
   }
   await refresh();
 }
-function tradeSymChanged(){ const sym=$('t_sym').value.trim().toUpperCase(), m=sym?metrics(sym):null; if(m && m.price && !$('t_price').value) $('t_price').value=m.price; }
+// ── 거래 입력 칸의 드롭다운(사람·종목·계좌) ── 고른 값은 _tf 에 두고, 목록은 보유·관심·거래에서 만든다
+const NEW_ = '__new__';
+function optHtml(v, label, cur){ return `<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(label)}</option>`; }
+function drawTradeForm(){
+  if(!$('t_owner')) return;
+  const own=[...new Set([...owners(), ..._trades.map(t=>t.owner||'나')])]; if(!own.length) own.push('나');
+  if(!_tf.owner) _tf.owner = _owner || (own.includes('나') ? '나' : own[0]);
+  if(!own.includes(_tf.owner)) own.push(_tf.owner);
+  $('t_owner').innerHTML = own.map(o=>optHtml(o,o,_tf.owner)).join('') + optHtml(NEW_,'+ 새 사람…');
+  const nm = x => { const n=(metrics(x).name||'').slice(0,18); return n ? x+' · '+n : x; }, uniq = l => [...new Set(l)].sort();
+  const held=uniq(_pos.filter(p=>(p.owner||'나')===_tf.owner).map(p=>p.symbol)), watch=uniq(_watch.filter(w=>(w.owner||'나')===_tf.owner).map(w=>w.symbol)).filter(x=>!held.includes(x));
+  const rest=uniq([..._pos, ..._watch, ..._trades].map(x=>x.symbol)).filter(x=>!held.includes(x) && !watch.includes(x));
+  if(_tf.sym && ![...held,...watch,...rest].includes(_tf.sym)) rest.unshift(_tf.sym);
+  const grp=(label,l)=>l.length?`<optgroup label="${esc(label)}">${l.map(x=>optHtml(x,nm(x),_tf.sym)).join('')}</optgroup>`:'';
+  $('t_sym').innerHTML = `<option value="" ${_tf.sym?'':'selected'}>종목 선택</option>` + grp(_tf.owner+' 보유',held) + grp(_tf.owner+' 관심',watch) + grp('그 밖',rest) + optHtml(NEW_,'+ 새 종목…');
+  const ac=uniq([..._pos, ..._trades].filter(x=>(x.owner||'나')===_tf.owner).map(x=>x.account||'').filter(Boolean)), ac2=uniq([..._pos, ..._trades].map(x=>x.account||'').filter(Boolean)).filter(x=>!ac.includes(x));
+  const accs=[...ac,...ac2]; if(_tf.acct && !accs.includes(_tf.acct)) accs.push(_tf.acct);
+  $('t_acct').innerHTML = optHtml('','계좌 없음',_tf.acct) + accs.map(x=>optHtml(x,x,_tf.acct)).join('') + optHtml(NEW_,'+ 새 계좌…');
+  const h=_tf.sym ? ledger().st[_tf.owner+'|'+_tf.sym+'|'+_tf.acct] : null;
+  $('t_hint').innerHTML = !_tf.sym ? '기록하면 보유 탭의 수량·평단이 자동으로 바뀝니다. 평단은 이동평균(증권사 앱과 같은 방식), 수수료는 평단에 넣지 않고 손익에서 뺍니다.'
+    : `<b>${esc(_tf.owner)} · ${esc(_tf.sym)}</b> (${esc(_tf.acct||'계좌 없음')}) — ${h && h.qty>0 ? `지금 보유 ${fmt(h.qty, h.qty%1?4:0)}주 · 평단 $${fmt(h.avg)}` : '지금 보유 없음'}`;
+}
+// 그 사람이 이 종목을 들고 있는 계좌로 맞춘다
+function tradeAcct(){
+  const ps=_pos.filter(p=>(p.owner||'나')===_tf.owner && p.symbol===_tf.sym);
+  if(ps.length && !ps.some(p=>(p.account||'')===_tf.acct)) _tf.acct=ps[0].account||'';
+}
+function tradePick(f){
+  const id={owner:'t_owner', sym:'t_sym', acct:'t_acct'}[f]; let v=$(id).value;
+  if(v===NEW_){
+    v=(prompt({owner:'새 사람 이름', sym:'새 종목 티커 (예: NVDA)', acct:'새 계좌/증권사 이름'}[f])||'').trim();
+    if(f==='sym') v=v.toUpperCase().replace(/[^A-Z0-9.\-]/g,'');
+    if(!v){ drawTradeForm(); return; }
+  }
+  _tf[f]=v;
+  if(f!=='acct' && _tf.sym) tradeAcct();
+  if(f==='sym') $('t_price').value = _tf.sym ? (metrics(_tf.sym).price||'') : '';
+  drawTradeForm();
+}
 function startTrade(i, side){
   const r=_portRows[i]; if(!r) return;
-  showTab('trades'); $('t_owner').value=r.owner; $('t_sym').value=r.sym; $('t_acct').value=r.acct||''; $('t_date').value=today(); $('t_qty').value= side==='sell' ? r.qty : ''; $('t_price').value=r.price||''; $('t_fee').value=''; $('t_note').value='';
-  $('t_hint').innerHTML = `<b>${esc(r.owner)} · ${r.sym}</b> ${side==='sell'?'매도':'매수'}할 내용을 채우고 <b>${side==='sell'?'매도 기록':'매수 기록'}</b>을 누르세요. 지금 보유 ${fmt(r.qty,0)}주 · 평단 $${fmt(r.avg)}`;
-  $('t_filter').value=r.sym; drawTrades(); $(side==='sell'?'t_qty':'t_qty').focus();
+  _tf={owner:r.owner, sym:r.sym, acct:r.acct||''};
+  showTab('trades'); $('t_date').value=today(); $('t_qty').value= side==='sell' ? r.qty : ''; $('t_price').value=r.price||''; $('t_fee').value=''; $('t_note').value='';
+  $('t_filter').value=r.sym; drawTrades(); $('t_qty').focus();
 }
 async function addTrade(side){
   const num = id => Number(String($(id).value).replace(/[$,]/g,''));
-  const owner=($('t_owner').value.trim()||'나'), sym=$('t_sym').value.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g,''), acct=$('t_acct').value.trim(), date=$('t_date').value||today(), qty=num('t_qty'), price=num('t_price'), fee=num('t_fee')||0;
-  if(!sym || !(qty>0) || !(price>0)){ alert('티커, 수량, 단가를 넣어 주세요'); return; }
+  const owner=_tf.owner||'나', sym=_tf.sym, acct=_tf.acct||'', date=$('t_date').value||today(), qty=num('t_qty'), price=num('t_price'), fee=num('t_fee')||0;
+  if(!sym || !(qty>0) || !(price>0)){ alert('종목, 수량, 단가를 넣어 주세요'); return; }
   const k=owner+'|'+sym+'|'+acct;
   if(side==='sell'){
     const held=((ledger(_trades.filter(t=>t.trade_date<=date)).st[k])||{qty:0}).qty;
@@ -297,7 +336,7 @@ const SIDE_KO = {open:'기초', buy:'매수', sell:'매도'};
 function drawTrades(){
   const tbl=$('trade_tbl'); if(!tbl) return;
   if($('t_date') && !$('t_date').value) $('t_date').value=today();
-  const dl=$('t_accts'); if(dl) dl.innerHTML=[...new Set(_pos.map(p=>p.account||'').filter(Boolean))].map(a=>`<option value="${esc(a)}">`).join('');
+  drawTradeForm();
   const f=($('t_filter').value||'').trim().toUpperCase();
   const all=ledger().rows.filter(r=>byOwner(r.t)), rows=all.filter(r=>!f || r.t.symbol.indexOf(f)>=0).reverse();
   const yr=String(new Date().getFullYear()), sells=all.filter(r=>r.t.side==='sell');

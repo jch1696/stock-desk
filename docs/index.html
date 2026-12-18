@@ -50,6 +50,7 @@
     <button class="ghost" onclick="refresh()">새로고침</button>
     <a class="mute" href="https://jch1696.github.io/kiwoom-monitor/" target="_blank">↗ 매매 모니터</a>
     <span id="asof" class="mute"></span>
+    <span id="live" class="mute" title="매매 봇 PC가 1분마다 올리는 시세. 봇이 꺼져 있으면 멈춥니다"></span>
     <span style="margin-left:auto;white-space:nowrap" title="글자 크기 (이 기기에만 적용)"><button class="ghost" onclick="setZoom(-10)">가−</button> <button class="ghost" id="zoom_lbl" onclick="setZoom(0)" title="눌러서 100%로">100%</button> <button class="ghost" onclick="setZoom(10)">가+</button></span>
     <button class="ghost" onclick="logout()">로그아웃</button>
   </div>
@@ -156,9 +157,10 @@ async function sbUpsert(table, rows, conflict){ const r=await fetch(`${URL_}/res
 async function sbDelete(path){ const r=await fetch(`${URL_}/rest/v1/${path}`,{method:'DELETE',headers:H({Prefer:'return=minimal'})}); return r.ok; }
 
 async function refresh(){
-  const [pos, watch, fund, ins, px, fil, trd, stg] = await Promise.all([
+  const [pos, watch, fund, ins, px, fil, trd, stg, qts] = await Promise.all([
     sbGet('desk_positions?select=*&order=symbol'), sbGet('desk_watch?select=*&order=symbol'),
-    sbGet('desk_fundamentals?select=*'), sbGet('desk_insider?select=*'), sbGet('desk_prices?select=symbol,asof,closes'), sbGet('desk_filings?select=*'), sbGet('desk_trades?select=*&order=trade_date.asc,created_at.asc'), sbGet('desk_settings?select=data')]);
+    sbGet('desk_fundamentals?select=*'), sbGet('desk_insider?select=*'), sbGet('desk_prices?select=symbol,asof,closes'), sbGet('desk_filings?select=*'), sbGet('desk_trades?select=*&order=trade_date.asc,created_at.asc'), sbGet('desk_settings?select=data'), sbGet('desk_quotes?select=data')]);
+  setQuotes(qts);
   _trades = trd||[]; if(stg && stg[0]) _settings = stg[0].data||{};
   _fil={}; (fil||[]).forEach(r=>_fil[r.symbol]=r);
   _pos=pos||[]; _watch=watch||[]; _fund={}; _ins={}; _px={};
@@ -209,14 +211,39 @@ function drawAll(){ drawChips(); drawPort(); drawTrades(); drawWatch(); drawComp
 function metrics(sym){
   const f=(_fund[sym]||{}), d=f.data||{}, ins=(_ins[sym]||{}).data||{};
   const closes=((_px[sym]||{}).closes)||[];
-  const price=f.price, prev=closes.length>1?closes[closes.length-2].c:null;
+  // 실시간 시세(봇이 1분마다 올림)가 있으면 그것으로: 현재가 = 정규장 값, 일간 = 전일 종가 대비. 장전·장후 값은 xp 로 따로
+  const q=_q[sym], live=!!(q && q.p>0 && (!f.asof || q.t*1000 >= new Date(f.asof).getTime()-36e5));
+  const price=live?q.p:f.price, prev=(live && q.pc)?q.pc:(closes.length>1?closes[closes.length-2].c:null);
+  const xp=(live && q.xp>0 && q.xt>q.t)?q.xp:null;
   const buy6=ins.buy_6m||{}, sell6=ins.sell_6m||{}, buy12=ins.buy_12m||{}, sell12=ins.sell_12m||{};
-  return { sym, name:f.name||'', price, chg: (price&&prev)?price/prev-1:null, per:d.per, pbr:d.pbr, peg:d.peg, peg_basis:d.peg_basis, roe:d.roe,
+  return { sym, live, xp, xs:xp?(q.s==='pre'?'장전':'장후'):'', qt:live?q.t:0, name:f.name||'', price, chg: (price&&prev)?price/prev-1:null, per:d.per, pbr:d.pbr, peg:d.peg, peg_basis:d.peg_basis, roe:d.roe,
     sh1:d.shares_chg_1y, sh3:d.shares_chg_3y, sh5:d.shares_chg_5y, bb:d.buyback_ttm, bby:d.buyback_yield, mcap:d.mcap, eps_g:d.eps_cagr_3y??d.eps_growth_1y, rev_g:d.rev_growth_1y, margin:d.net_margin,
     ib6:buy6.n||0, ibv6:buy6.value||0, is6:sell6.n||0, isv6:sell6.value||0, ib12:buy12.n||0, ibv12:buy12.value||0, is12:sell12.n||0, isv12:sell12.value||0, last:d.last_report, d, ins, closes };
 }
 // 티커 로고(무료 이미지). 못 받으면 티커 첫 글자 동그라미로 바뀐다
 const _logoBad = new Set();
+// ── 실시간 시세 ── desk_quotes(봇이 1분마다 갱신)를 30초마다 다시 읽어 가격이 든 표만 다시 그린다
+let _q = {}, _qts = '';
+function setQuotes(rows){ const d=(rows && rows[0] && rows[0].data)||null; if(!d || !d.q) return false; const ch=d._ts!==_qts; _q=d.q; _qts=d._ts||''; drawLive(); return ch; }
+function drawLive(){
+  const e=$('live'); if(!e) return; if(!_qts){ e.textContent=''; return; }
+  const age=(Date.now()-new Date(_qts).getTime())/6e4, open=Object.values(_q).some(x=>x.s && x.s!=='closed');
+  const hm=new Date(_qts).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'}), st=Object.values(_q).map(x=>x.s), lab=st.includes('reg')?'정규장':st.includes('pre')?'장전':st.includes('post')?'장후':'휴장';
+  e.innerHTML = (open && age>6) ? `<span class="dn">● 시세 멈춤</span> ${hm} 이후 갱신 없음 (봇 확인)` : `<span class="${open?'up':''}">●</span> 실시간 시세 ${hm} · ${lab}`;
+}
+const pxExt = m => m.xp ? `<br><span class="mute" style="font-size:11px">${m.xs} ${fmt(m.xp)} <span class="${m.xp>=m.price?'up':'dn'}">${pct(m.xp/m.price-1)}</span></span>` : '';
+const pxCell = m => fmt(m.price)+pxExt(m);
+const pxKpi = m => `<b>${fmt(m.price)}</b><span>현재가 <span class="${m.chg>=0?'up':'dn'}">${pct(m.chg)}</span>${m.xp?` · ${m.xs} ${fmt(m.xp)} <span class="${m.xp>=m.price?'up':'dn'}">${pct(m.xp/m.price-1)}</span>`:''}</span>`;
+async function pollQuotes(){
+  if(!TOKEN_ || document.hidden) return;
+  const ch=setQuotes(await sbGet('desk_quotes?select=data')); if(!ch) return;
+  const a=document.activeElement, busy=a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName);     // 입력 중에는 표를 건드리지 않는다
+  if(busy) return;
+  drawPort(); drawWatch(); drawCompare(); drawTrades();
+  if(_tab==='detail' && _sel && $('d_px')) $('d_px').innerHTML=pxKpi(metrics(_sel));          // 종목 화면은 가격 칸만(메모 입력을 지우지 않게)
+}
+setInterval(pollQuotes, 30000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) pollQuotes(); });
 function logoFail(img, sym){ _logoBad.add(sym); const d=document.createElement('span'); d.className='lg lgx'; d.style.cssText=img.style.cssText; d.style.fontSize=Math.round(parseInt(img.style.width)*0.5)+'px'; d.textContent=sym[0]||'?'; img.replaceWith(d); }
 function logo(sym, size){ const z=size||20, st=`width:${z}px;height:${z}px`;
   if(!/^[A-Z0-9.\-]{1,8}$/.test(sym) || _logoBad.has(sym)) return `<span class="lg lgx" style="${st};font-size:${Math.round(z*0.5)}px">${esc((sym||'?')[0])}</span>`;
@@ -245,7 +272,7 @@ function drawPort(){
     <div class="k"><b class="${day>=0?'up':'dn'}">${money(day)}</b><span>오늘 변동</span></div><div class="k"><b>${rows.length}</b><span>종목</span></div>`;
   const sorted = sortRows(rows,'port'); _portRows = sorted;
   $('port_tbl').innerHTML = `<tr>${th('port','sym','종목',1)}${_owner?'':th('port','owner','사람',1)}${th('port','acct','계좌',1)}${th('port','price','현재가')}${th('port','chg','일간')}${th('port','qty','수량')}${th('port','avg','평단')}${th('port','val','평가액')}${th('port','pnlp','손익')}${th('port','per','PER')}${th('port','pbr','PBR')}${th('port','peg','PEG')}${th('port','roe','ROE')}${th('port','sh1','주식수 1y')}${th('port','bby','자사주 매입(1년, 시총 대비)')}<th>내부자 6m</th><th></th></tr>` +
-    (sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)} <span class="mute">${esc(r.name).slice(0,22)}</span></td>${_owner?'':`<td class="l">${esc(r.owner)}</td>`}<td class="l">${esc(r.acct)}</td><td>${fmt(r.price)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td><td>${fmt(r.qty, r.qty%1?4:0)}</td><td>${fmt(r.avg)}</td><td>${money(r.val)}</td><td class="${r.pnl>=0?'up':'dn'}">${money(r.pnl)}<br><span class="mute">${pct(r.pnlp)}</span></td>
+    (sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)} <span class="mute">${esc(r.name).slice(0,22)}</span></td>${_owner?'':`<td class="l">${esc(r.owner)}</td>`}<td class="l">${esc(r.acct)}</td><td>${pxCell(r)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td><td>${fmt(r.qty, r.qty%1?4:0)}</td><td>${fmt(r.avg)}</td><td>${money(r.val)}</td><td class="${r.pnl>=0?'up':'dn'}">${money(r.pnl)}<br><span class="mute">${pct(r.pnlp)}</span></td>
       <td class="${cls(r.per,v=>v>0&&v<15,v=>v<0||v>40)}">${fmt(r.per,1)}</td><td class="${cls(r.pbr,v=>v>0&&v<2,v=>v>10)}">${fmt(r.pbr,2)}</td><td class="${cls(r.peg,v=>v>0&&v<1,v=>v<0||v>3)}">${fmt(r.peg,2)}</td><td class="${cls(r.roe,v=>v>0.15,v=>v<0)}">${pct(r.roe)}</td><td class="${cls(r.sh1,v=>v<-0.005,v=>v>0.02)}">${pct(r.sh1)}</td><td class="${cls(r.bby,v=>v>0.02,null)}">${pct(r.bby)}</td>
       <td>${r.ib6?`<span class="up">매수 ${r.ib6}</span>`:''}${r.is6?` <span class="dn">매도 ${r.is6}</span>`:''}</td><td style="white-space:nowrap"><button class="ghost" title="추가 매수 기록" onclick="event.stopPropagation();startTrade(${sorted.indexOf(r)},'buy')">매수</button><button class="ghost" title="매도 기록" onclick="event.stopPropagation();startTrade(${sorted.indexOf(r)},'sell')">매도</button><button class="ghost" title="보유와 거래 기록 지우기" onclick="event.stopPropagation();delPos('${r.sym}','${esc(r.acct).replace(/'/g,'')}','${esc(r.owner).replace(/'/g,'')}')">✕</button></td></tr>`).join('') || '<tr><td colspan="16" class="mute l">보유 종목을 추가하세요</td></tr>');
 }
@@ -420,7 +447,7 @@ function afterSale(t){
   const k=((m.d||{}).splits||[]).filter(x=>x.date>t.trade_date).reduce((a,x)=>a*(Number(x.ratio)||1),1), sell=t.price/k, qty=t.qty*k;
   const plus=n=>{ const d=new Date(t.trade_date+'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth()+n); const iso=d.toISOString().slice(0,10); const c=closes.length && closes[0].d<=t.trade_date ? later.find(x=>x.d>=iso) : null; return c?c.c/sell-1:null; };
   const asof=(_fund[t.symbol]||{}).asof, seen=asof?new Date(new Date(asof).getTime()+9*36e5).toISOString().slice(0,10):'';   // 시세 받은 날(한국)
-  const now=(m.price && seen>t.trade_date) ? m.price : null;      // 팔기 전에 받은 시세는 쓰지 않는다
+  const now=(m.price && (seen>t.trade_date || (m.qt && new Date(m.qt*1000).toISOString().slice(0,10)>t.trade_date))) ? m.price : null;      // 팔기 전에 받은 시세는 쓰지 않는다
   return {sell, qty, now, chg:now?now/sell-1:null, diff:now?(now-sell)*qty:null, m1:plus(1), m3:plus(3), hi:later.length?Math.max(...later.map(c=>c.c))/sell-1:null,
     live:_pos.some(p=>p.symbol===t.symbol)||_watch.some(w=>w.symbol===t.symbol)||(Date.now()-new Date(t.trade_date).getTime())<365*864e5};
 }
@@ -476,7 +503,7 @@ function drawWatch(){
   const rows=_watch.filter(byOwner).map(w=>Object.assign({}, metrics(w.symbol), {owner:w.owner||'나', tags:w.tags||'', target:w.target, stop:w.stop, thesis:w.thesis||''}));
   const sorted=sortRows(rows,'watch');
   $('watch_tbl').innerHTML = `<tr>${th('watch','sym','종목',1)}${_owner?'':th('watch','owner','사람',1)}${th('watch','tags','태그',1)}${th('watch','price','현재가')}${th('watch','chg','일간')}${th('watch','target','목표가')}${th('watch','stop','손절가')}${metricHead}<th></th></tr>` +
-    (sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)} <span class="mute">${esc(r.name).slice(0,22)}</span></td>${_owner?'':`<td class="l">${esc(r.owner)}</td>`}<td class="l">${esc(r.tags)}</td><td>${fmt(r.price)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td>
+    (sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)} <span class="mute">${esc(r.name).slice(0,22)}</span></td>${_owner?'':`<td class="l">${esc(r.owner)}</td>`}<td class="l">${esc(r.tags)}</td><td>${pxCell(r)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td>
       <td class="${r.target&&r.price&&r.price>=r.target?'up':''}">${fmt(r.target)}</td><td class="${r.stop&&r.price&&r.price<=r.stop?'dn':''}">${fmt(r.stop)}</td>${metricCells(r)}<td><button class="ghost" onclick="event.stopPropagation();delWatch('${r.sym}','${esc(r.owner).replace(/'/g,'')}')">✕</button></td></tr>`).join('') || '<tr><td colspan="16" class="mute l">관심 종목을 추가하세요</td></tr>');
 }
 async function addWatch(){ const sym=$('w_sym').value.trim().toUpperCase(), owner=($('w_owner').value.trim()||'나'); if(!sym) return; await sbUpsert('desk_watch',[{owner, symbol:sym, tags:$('w_tags').value.trim(), updated_at:new Date().toISOString()}],'user_id,owner,symbol'); $('w_sym').value=''; refresh(); }
@@ -488,7 +515,7 @@ function drawCompare(){
   const rows=syms.map(s=>Object.assign(metrics(s), {held:_pos.filter(byOwner).some(p=>p.symbol===s)}));
   const sorted=sortRows(rows,'all');
   $('all_tbl').innerHTML = `<tr>${th('all','sym','종목',1)}${th('all','price','현재가')}${th('all','chg','일간')}${th('all','mcap','시총')}${th('all','per','PER')}${th('all','pbr','PBR')}${th('all','peg','PEG')}${th('all','roe','ROE')}${th('all','margin','순이익률')}${th('all','eps_g','이익성장')}${th('all','rev_g','매출성장')}${th('all','sh1','주식수 1y')}${th('all','sh3','주식수 3y')}${th('all','sh5','주식수 5y')}${th('all','bby','자사주 매입(1년, 시총 대비)')}${th('all','ibv6','내부자 매수 6m')}${th('all','isv6','내부자 매도 6m')}${th('all','last','최근 보고')}<th></th></tr>` +
-    sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)}${r.held?'<span class="pill">보유</span>':''} <span class="mute">${esc(r.name).slice(0,20)}</span></td><td>${fmt(r.price)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td><td>${money(r.mcap)}</td>
+    sorted.map(r=>`<tr class="row" onclick="openDetail('${r.sym}')"><td class="l">${logo(r.sym)}<b>${r.sym}</b>${newsDot(r.sym)}${r.held?'<span class="pill">보유</span>':''} <span class="mute">${esc(r.name).slice(0,20)}</span></td><td>${pxCell(r)}</td><td class="${r.chg>=0?'up':'dn'}">${pct(r.chg)}</td><td>${money(r.mcap)}</td>
       <td class="${cls(r.per,v=>v>0&&v<15,v=>v<0||v>40)}">${fmt(r.per,1)}</td><td class="${cls(r.pbr,v=>v>0&&v<2,v=>v>10)}">${fmt(r.pbr,2)}</td><td class="${cls(r.peg,v=>v>0&&v<1,v=>v<0||v>3)}">${fmt(r.peg,2)}</td><td class="${cls(r.roe,v=>v>0.15,v=>v<0)}">${pct(r.roe)}</td><td>${pct(r.margin)}</td><td class="${cls(r.eps_g,v=>v>0.15,v=>v<0)}">${pct(r.eps_g,0)}</td><td class="${cls(r.rev_g,v=>v>0.1,v=>v<0)}">${pct(r.rev_g,0)}</td>
       <td class="${cls(r.sh1,v=>v<-0.005,v=>v>0.02)}">${pct(r.sh1)}</td><td class="${cls(r.sh3,v=>v<-0.02,v=>v>0.05)}">${pct(r.sh3)}</td><td class="${cls(r.sh5,v=>v<-0.05,v=>v>0.08)}">${pct(r.sh5)}</td><td class="${cls(r.bby,v=>v>0.02,null)}">${pct(r.bby)}</td><td class="${r.ib6?'up':''}">${r.ib6?`${r.ib6}건 ${money(r.ibv6)}`:'-'}</td><td class="${r.is6?'dn':''}">${r.is6?`${r.is6}건 ${money(r.isv6)}`:'-'}</td><td class="mute">${esc(r.last||'-')}</td><td>${r.held?'':`<button class="ghost" title="관심 목록에서 삭제" onclick="event.stopPropagation(); delWatchAll('${r.sym}')">✕</button>`}</td></tr>`).join('');
 }
@@ -603,7 +630,7 @@ function drawDetail(){
   box.innerHTML = `
     <div class="top">${sel}${logo(_sel, 30)}<h2 style="margin:0">${esc(m.name)}</h2><span class="mute">${_sel} · CIK ${esc((_fund[_sel]||{}).cik||'-')} · 최근 보고 ${esc(m.last||'-')}</span></div>
     <div class="kpi" style="margin:10px 0">
-      <div class="k"><b>${fmt(m.price)}</b><span>현재가 <span class="${m.chg>=0?'up':'dn'}">${pct(m.chg)}</span></span></div>
+      <div class="k" id="d_px">${pxKpi(m)}</div>
       <div class="k"><b>${money(m.mcap)}</b><span>시가총액</span></div>
       <div class="k"><b class="${cls(m.per,v=>v>0&&v<15,v=>v<0||v>40)}">${fmt(m.per,1)}</b><span>PER (${esc(d.basis||'TTM')})</span></div>
       <div class="k"><b class="${cls(m.pbr,v=>v>0&&v<2,v=>v>10)}">${fmt(m.pbr,2)}</b><span>PBR</span></div>
